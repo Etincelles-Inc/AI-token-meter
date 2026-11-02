@@ -24,6 +24,8 @@ class IdleDisplay:
         for key in ("read", "write"):
             item = sample[key]
             signature = (item.get("updated_at"), item.get("rate"), item.get("kind"), item.get("requests"))
+            if item.get("rate") is None:
+                self.zeroed.discard(key)
             if signature != self.signatures.get(key) and item.get("rate") is not None:
                 self.zeroed.discard(key)
                 new_reading = True
@@ -33,7 +35,7 @@ class IdleDisplay:
         elif self.idle_since is None or new_reading:
             self.idle_since = now
         if self.idle_since is not None and now - self.idle_since >= self.seconds:
-            self.zeroed.update(("read", "write"))
+            self.zeroed.update(key for key in ("read", "write") if sample[key].get("rate") is not None)
         for key in self.zeroed:
             value[key] = {"rate": 0.0, "kind": "Idle / awaiting new reading", "new": False,
                           "updated_at": None, "requests": 0, "idle_zeroed": True}

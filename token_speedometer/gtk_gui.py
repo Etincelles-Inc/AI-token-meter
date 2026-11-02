@@ -310,7 +310,7 @@ def run(controller, proxy):
             window.destroy()
     entry("Uninstall", remove)
     entry("Connection capabilities", lambda: message(format_report(controller.capability_report())))
-    entry("About readings", lambda: message("Read / Write use engine timing, never polling duration.\nHeld readings show their age.\nOllama updates native timing at completion.\nNo prompts, responses or keys are logged."))
+    entry("About readings", lambda: message("Read / Write use engine timing, never polling duration.\nHeld readings show their age.\nOllama / LM Studio update native timing at completion.\nNo prompts, responses or keys are logged."))
     entry("Quit", window.destroy)
     menu.show_all()
     def apply_appearance():

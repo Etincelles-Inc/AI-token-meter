@@ -55,13 +55,13 @@ class Controller:
                 if spec.collection == "metrics":
                     value = adapter.sample(fetch(resolved["upstream"] + spec.metrics_path, resolved), resolved, time.monotonic())
                 else:
-                    if spec.health_path and time.monotonic() - health_at > 5:
-                        fetch(resolved["upstream"] + spec.health_path, resolved)
+                    if spec.has_health_check and time.monotonic() - health_at > 5:
+                        spec.check_health(resolved)
                         health_at = time.monotonic()
                     value = self.store.sample(resolved.get("model", ""))
                     value["engine"] = value.get("engine") or backend
                     value["model"] = value.get("model") or resolved.get("model", "")
-                    value["online"] = bool(spec.health_path) or value["online"] or value["active"] > 0
+                    value["online"] = spec.has_health_check or value["online"] or value["active"] > 0
                 with self.lock:
                     if revision == self.revision:
                         self.value = value

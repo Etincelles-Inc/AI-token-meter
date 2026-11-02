@@ -1,3 +1,19 @@
+# LM Studio development validation - 2026-11-01
+
+Etincelles Token Meter 0.4.0.dev2 - local candidate, not the published 0.3.0 release.
+
+- 95 automated tests pass on Windows 11 / Python 3.13.5 and Spark Linux / Arm64 / Python 3.12.3. Source and tests compile on both.
+- LM Studio discovery uses the native v1 catalogue, with v0 fallback only for HTTP 404/405. Tests distinguish authentication/server failures, generic OpenAI lists, generation versus embedding/decision models, and loaded instance aliases.
+- Native generation speed is copied exactly. Invalid/missing/non-finite/out-of-range values stay unavailable. Native Read is never inferred from TTFT. The unavailable Read dial stays unavailable after five idle seconds.
+- Streaming coverage includes named SSE events, multiple data lines, arbitrary byte boundaries, split UTF-8, CR/LF delimiters, final incomplete lines, oversized-record rejection, and unchanged forwarding/auth headers. Existing Ollama NDJSON regressions pass.
+- A temporary official llmster 0.0.27+1 instance was tested on the RTX 4090, using its bundled llama.cpp CUDA runtime 2.66.0. The existing Qwen2.5-Coder 1.5B base Q4_K_M GGUF was reused by hard link, with GPU offload requested and a 2,048-token test context. No new generation-model weights were downloaded.
+- Real native v1 JSON and SSE requests, plus v0 chat and text JSON requests, matched engine-reported Write speed exactly. Native Read was unavailable. Tests used short 32-output-token requests; these checks verify measurement agreement, not representative performance or quality of larger models.
+- The tested v0 chat/text streaming endpoints omitted generation speed. They were forwarded successfully with Write unavailable. Use v1 for streaming timing.
+- The standalone Windows candidate was exercised against that real engine, matched its native Write reading, and exited normally. Candidate packages include the new adapter and streaming module. No installed widget was upgraded or public release published.
+- The temporary model server was stopped, its settings pointer restored, and downloaded engine/test runtime files removed after validation. The original model remained intact. The ATOM vLLM server was not restarted.
+
+This is native API capture support. LM Studio desktop chat does not pass through this proxy, and ordinary OpenAI/Anthropic-compatible usage counts alone are insufficient. Live testing covers this Windows/CUDA/core/model combination; other model families, macOS and store packaging remain unverified.
+
 # Development validation - 2026-11-01
 
 Etincelles Token Meter 0.4.0.dev1 - compatibility foundation candidate.

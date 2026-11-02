@@ -163,7 +163,7 @@ def run(controller, proxy):
                 entry = tk.Entry(dialog, textvariable=variables[key], width=57, bg=PANEL, fg=TEXT,
                                  insertbackground=TEXT, selectbackground=BORDER, selectforeground=TEXT)
             entry.grid(row=index * 2 + 1, column=0, padx=16, sticky="ew")
-        note = "vLLM / llama.cpp: poll engine metrics.\nOllama / native: send application requests through the capture URL.\nCapture port changes take effect after reopening this widget."
+        note = "vLLM / llama.cpp: poll engine metrics.\nOllama / LM Studio / native: send application requests through the capture URL.\nCapture port changes take effect after reopening this widget."
         tk.Label(dialog, text=note, bg=BG, fg=MUTED, justify="left").grid(row=10, column=0, padx=16, pady=12, sticky="w")
         def apply():
             try:
@@ -215,7 +215,7 @@ def run(controller, proxy):
     menu.add_command(label="About readings", command=lambda: messagebox.showinfo(NAME,
         NAME + " " + __version__ + "\n\nRead = native prompt processing speed.\nWrite = native generation speed.\n"
         "Polling time is never the speed denominator.\nHeld readings show their age. Multiple requests are time weighted.\n"
-        "Ollama reports timing at completion; it cannot give a continuous native live rate.\n"
+        "Ollama / LM Studio update native timing at completion.\n"
         "This tool does not log prompts, responses or API keys.", parent=root))
     menu.add_command(label="Quit", command=close_view)
     idle_display = IdleDisplay()

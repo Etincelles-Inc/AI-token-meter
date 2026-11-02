@@ -58,3 +58,9 @@ Read is uncached_prompt_tokens/prefill_seconds; Write is (output_tokens-1)/decod
 The GUI refreshes four times per second; metrics are normally polled once per second. Changing either cadence does not change a native speed. A held reading includes its age, or Run average where the last request time is unknown. After five seconds with no active or queued requests, the display shows 0.0 tok/s until a new measurement for that dial arrives. Active requests with delayed timing are not considered idle. This is a presentation rule; original native measurements remain available to diagnostics.
 
 Ollama capture shows the latest completed request for the selected model. vLLM and llama.cpp metrics can combine work since the last poll. Neither is advertised as aggregate server throughput or a comparable GPU benchmark without controlling the workload and engine conventions.
+
+## LM Studio native API
+
+The LM Studio adapter copies final `stats.tokens_per_second` as Write. Native v1 JSON and streaming `chat.end.result`, plus non-streaming v0 completions/chat responses, share this field. Tested v0 streams omitted generation speed and remain unavailable. No first-token subtraction is applied to an already computed engine rate. Missing, negative or non-finite rates remain unavailable.
+
+Read stays unavailable: documented TTFT and prompt-progress notifications do not provide isolated native prefill time. The adapter does not infer phase timing from packet arrivals or divide input tokens by TTFT. It reports final-response timing rather than continuous live decode. See [LM Studio setup and limitations](LM_STUDIO.md).

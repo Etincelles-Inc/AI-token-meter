@@ -4,6 +4,7 @@ import math
 import re
 import time
 import urllib.request
+import urllib.error
 from .config import auth_headers
 from .vllm_core import parse_metrics, PrefillMeter, DecodeMeter
 from .registry import engines, get_engine, response_parsers
@@ -27,6 +28,7 @@ def observation(read, write, engine, model, basis, now, **extra):
             "online": True, "message": "", "observed_at": now, **extra}
 
 def ollama_timing(payload, engine, model, now):
+    model = payload.get("model") or model or ""
     if not payload.get("done") or not ("eval_duration" in payload or "prompt_eval_duration" in payload):
         return None
     read = ratio(payload.get("prompt_eval_count"), (finite(payload.get("prompt_eval_duration")) or 0) / 1e9)
@@ -39,6 +41,7 @@ def ollama_timing(payload, engine, model, now):
                        capabilities=capabilities)
 
 def llamacpp_timing(payload, engine, model, now):
+    model = payload.get("model") or model or ""
     timings = payload.get("timings")
     if not isinstance(timings, dict):
         return None
@@ -54,6 +57,7 @@ def llamacpp_timing(payload, engine, model, now):
     return None
 
 def native_timing(payload, engine, model, now):
+    model = payload.get("model") or model or ""
     native = payload.get("token_speedometer")
     if not isinstance(native, dict):
         return None
@@ -65,11 +69,77 @@ def native_timing(payload, engine, model, now):
                            capabilities=reported("Engine timing hook", read is not None, write is not None))
     return None
 
+def lmstudio_timing(payload, engine, model, now):
+    """Use native final generation speed. TTFT is not isolated prefill time."""
+    if engine != "lmstudio":
+        return None
+    if payload.get("type") == "chat.end":
+        payload = payload.get("result")
+        if not isinstance(payload, dict):
+            return None
+    stats = payload.get("stats")
+    actual_model = payload.get("model_instance_id") or payload.get("model")
+    if not isinstance(stats, dict) or not isinstance(actual_model, str) or not actual_model:
+        return None
+    speed = stats.get("tokens_per_second")
+    try:
+        write = finite(speed) if isinstance(speed, (int, float)) and not isinstance(speed, bool) else None
+    except OverflowError:
+        write = None
+    value = observation(None, write, "lmstudio", model or actual_model,
+                        "LM Studio native / last request", now,
+                        capabilities=reported("LM Studio native response", False, write is not None))
+    value["read"]["kind"] = "Native prefill timing unavailable"
+    value["message"] = "Write updates at request completion. LM Studio does not expose isolated native prefill timing."
+    return value
+
+
+def lmstudio_models(config, timeout=3):
+    """Probe native v1, then v0 only when the newer endpoint is absent."""
+    for version in (1, 0):
+        try:
+            value = json.loads(fetch(config["upstream"] + f"/api/v{version}/models", config, timeout=timeout))
+        except urllib.error.HTTPError as exc:
+            if version == 1 and exc.code in (404, 405):
+                exc.close()
+                continue
+            raise
+        if not isinstance(value, dict):
+            raise ValueError("LM Studio returned an invalid native model catalogue.")
+        entries = value.get("models" if version else "data")
+        if not isinstance(entries, list):
+            raise ValueError("LM Studio native model catalogue unavailable; check the server URL.")
+        result = []
+        for item in entries:
+            if not isinstance(item, dict):
+                raise ValueError("Invalid LM Studio model entry.")
+            if version:
+                name = item.get("key")
+                if (not isinstance(name, str) or not name or
+                        item.get("type") not in ("llm", "embedding", "decision") or
+                        not isinstance(item.get("loaded_instances"), list)):
+                    raise ValueError("Unrecognized LM Studio v1 model catalogue.")
+                if item["type"] == "llm":
+                    result.append(name)
+                    result.extend(instance["id"] for instance in item["loaded_instances"]
+                                  if isinstance(instance, dict) and isinstance(instance.get("id"), str) and instance["id"])
+            else:
+                name = item.get("id")
+                if (not isinstance(name, str) or not name or
+                        item.get("type") not in ("llm", "vlm", "embeddings") or
+                        item.get("state") not in ("loaded", "not-loaded") or
+                        item.get("compatibility_type") not in ("gguf", "mlx")):
+                    raise ValueError("Unrecognized LM Studio v0 model catalogue.")
+                if item["type"] in ("llm", "vlm"):
+                    result.append(name)
+        return list(dict.fromkeys(result))
+    raise ValueError("LM Studio native API unavailable; enable its local server.")
+
+
 def response_timing(payload, engine, model, now):
     """Recognize registered native formats; ordinary usage counts are insufficient."""
     if not isinstance(payload, dict):
         return None
-    model = payload.get("model") or model or ""
     for parse in response_parsers():
         value = parse(payload, engine, model, now)
         if value is not None:
@@ -103,6 +173,8 @@ def models(config, backend=None):
         config = detect(config)
         backend = config["backend"]
     spec = get_engine(backend)
+    if spec.models_loader:
+        return globals()[spec.models_loader](config)
     value = json.loads(fetch(config["upstream"] + spec.models_path, config))
     return [item[spec.model_id] for item in value.get(spec.models_collection, [])]
 
@@ -111,7 +183,7 @@ def detect(config):
         return dict(config)
     bases = [config["upstream"]]
     if config["upstream"] == "http://127.0.0.1:8000":
-        bases += ["http://127.0.0.1:11434", "http://127.0.0.1:8080"]
+        bases += ["http://127.0.0.1:11434", "http://127.0.0.1:8080", "http://127.0.0.1:1234"]
     for base in bases:
         candidate = {**config, "upstream": base}
         try:
@@ -122,11 +194,15 @@ def detect(config):
         except (OSError, ValueError):
             pass
         for spec in engines():
-            if spec.health_path:
+            if spec.has_health_check:
                 try:
-                    value = json.loads(fetch(base + spec.health_path, candidate, timeout=1))
-                    if isinstance(value, dict) and "version" in value:
-                        return {**candidate, "backend": spec.key}
+                    if spec.models_loader:
+                        spec.check_health(candidate, timeout=1)
+                    else:
+                        value = json.loads(fetch(base + spec.health_path, candidate, timeout=1))
+                        if not isinstance(value, dict) or "version" not in value:
+                            continue
+                    return {**candidate, "backend": spec.key}
                 except (OSError, ValueError):
                     pass
     raise RuntimeError("No supported engine found. Choose Engine / model.")
@@ -208,7 +284,7 @@ def probe_connection(config):
                                                resolved, time.monotonic())
     else:
         value = empty("Route a request through the capture URL to verify native response timing.")
-        if spec.health_path:
-            fetch(resolved["upstream"] + spec.health_path, resolved)
+        if spec.has_health_check:
+            spec.check_health(resolved)
             value["online"] = True
     return resolved, value

@@ -8,6 +8,7 @@ import urllib.request
 from urllib.parse import urlsplit
 from .adapters import response_timing
 from .config import auth_headers
+from .stream_records import StreamRecords
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "accept-encoding"}
@@ -74,23 +75,29 @@ class CaptureProxy:
                                 self.send_header(k, v)
                         self.send_header("Connection", "close")
                         self.end_headers()
-                        streaming = any(kind in response.headers.get("Content-Type", "").lower()
-                                        for kind in ["event-stream", "ndjson", "jsonlines"])
-                        captured = bytearray()
+                        content_type = response.headers.get("Content-Type", "").lower()
+                        streaming = any(kind in content_type for kind in ["event-stream", "ndjson", "jsonlines"])
+                        records = StreamRecords(sse="event-stream" in content_type) if streaming else None
+                        captured, overflow = bytearray(), False
                         while True:
-                            chunk = response.readline(65536) if streaming else response.read(65536)
+                            chunk = response.read1(65536) if streaming else response.read(65536)
                             if not chunk:
                                 break
                             self.wfile.write(chunk)
                             self.wfile.flush()
-                            if len(captured) + len(chunk) <= 2_000_000:
-                                captured.extend(chunk)
-                            else:
-                                captured.clear()
-                            if streaming and chunk.endswith(b"\n"):
-                                self.observe(bytes(captured), config, model, epoch)
-                                captured.clear()
-                        if not streaming and captured:
+                            if records:
+                                for record in records.feed(chunk):
+                                    self.observe(record, config, model, epoch)
+                            elif not overflow:
+                                if len(captured) + len(chunk) <= 2_000_000:
+                                    captured.extend(chunk)
+                                else:
+                                    captured.clear()
+                                    overflow = True
+                        if records:
+                            for record in records.finish():
+                                self.observe(record, config, model, epoch)
+                        elif captured and not overflow:
                             self.observe(bytes(captured), config, model, epoch)
                     self.close_connection = True
                 except (BrokenPipeError, ConnectionResetError):
