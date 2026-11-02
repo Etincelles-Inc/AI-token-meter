@@ -1,4 +1,6 @@
 """GTK 3 frontend for Linux systems that supply PyGObject instead of Tk."""
+from .registry import backend_choices
+from .capabilities import format_report
 import math
 import time
 import gi
@@ -231,7 +233,7 @@ def run(controller, proxy):
         content.set_border_width(16)
         content.set_spacing(8)
         entries = {}
-        for key, label in [("backend", "Engine: auto, vllm, llamacpp, ollama, native"), ("upstream", "Engine base URL"),
+        for key, label in [("backend", "Engine: " + ", ".join(backend_choices())), ("upstream", "Engine base URL"),
                            ("model", "Model (blank = automatic)"), ("proxy_port", "Capture port (restart to change)"),
                            ("auth_env", "API key environment variable (optional)")]:
             content.add(Gtk.Label(label=label, xalign=0))
@@ -307,6 +309,7 @@ def run(controller, proxy):
             uninstall()
             window.destroy()
     entry("Uninstall", remove)
+    entry("Connection capabilities", lambda: message(format_report(controller.capability_report())))
     entry("About readings", lambda: message("Read / Write use engine timing, never polling duration.\nHeld readings show their age.\nOllama updates native timing at completion.\nNo prompts, responses or keys are logged."))
     entry("Quit", window.destroy)
     menu.show_all()

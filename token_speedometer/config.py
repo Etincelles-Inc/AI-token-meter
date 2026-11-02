@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
+from .registry import backend_choices
 
 APP_ID = "com.etincelles.TokenMeter"
 OWNER = "etincelles-token-meter-install-v1"
@@ -31,7 +32,7 @@ def load_config():
 
 def validate_config(value):
     result = {**DEFAULTS, **value}
-    if result["backend"] not in ("auto", "vllm", "llamacpp", "ollama", "native"):
+    if result["backend"] not in backend_choices():
         raise ValueError("Unknown engine adapter.")
     if result["appearance"] not in ("system", "light", "dark"):
         raise ValueError("Appearance must be system, light or dark.")

@@ -1,7 +1,9 @@
 import copy
 import threading
 import time
-from .adapters import MetricsAdapter, detect, fetch
+from .adapters import detect, fetch
+from .registry import get_engine
+from .capabilities import build_report
 from .state import EventStore, empty
 
 class Controller:
@@ -28,6 +30,9 @@ class Controller:
             self.config.update(settings)
     def snapshot(self):
         with self.lock: return copy.deepcopy(self.value)
+    def capability_report(self):
+        with self.lock:
+            return build_report(self.config, self.value)
     def start(self): self.thread.start()
     def close(self): self.stopped.set()
     def poll(self):
@@ -39,23 +44,24 @@ class Controller:
             try:
                 if revision != seen:
                     resolved = detect(config)
-                    adapter, seen = MetricsAdapter(), revision
+                    spec = get_engine(resolved["backend"])
+                    adapter, seen = (spec.create_collector() if spec.collection == "metrics" else None), revision
                     health_at = 0
                     with self.lock:
                         if revision == self.revision:
                             # Resolve auto-detection for the capture proxy as well.
                             self.config.update(backend=resolved["backend"], upstream=resolved["upstream"])
                 backend = resolved["backend"]
-                if backend in ("vllm", "llamacpp"):
-                    value = adapter.sample(fetch(resolved["upstream"] + "/metrics", resolved), resolved, time.monotonic())
+                if spec.collection == "metrics":
+                    value = adapter.sample(fetch(resolved["upstream"] + spec.metrics_path, resolved), resolved, time.monotonic())
                 else:
-                    if backend == "ollama" and time.monotonic() - health_at > 5:
-                        fetch(resolved["upstream"] + "/api/version", resolved)
+                    if spec.health_path and time.monotonic() - health_at > 5:
+                        fetch(resolved["upstream"] + spec.health_path, resolved)
                         health_at = time.monotonic()
                     value = self.store.sample(resolved.get("model", ""))
                     value["engine"] = value.get("engine") or backend
                     value["model"] = value.get("model") or resolved.get("model", "")
-                    value["online"] = backend == "ollama" or value["online"] or value["active"] > 0
+                    value["online"] = bool(spec.health_path) or value["online"] or value["active"] > 0
                 with self.lock:
                     if revision == self.revision:
                         self.value = value

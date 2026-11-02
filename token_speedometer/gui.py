@@ -6,6 +6,8 @@ from .idle_display import IdleDisplay
 from .config import save_config
 from .bubble import BubbleWindow
 from .appearance import desktop_reader, resolved_mode
+from .registry import backend_choices
+from .capabilities import format_report
 from .theme import palette
 from .theme import WHITE, PANEL, MUTED, INK, GREEN, GOLD, TRACK, BORDER, READ_INK, WRITE_INK, asset, rounded_points
 from .install import NAME, install, uninstall, set_startup, shortcut_paths
@@ -156,7 +158,7 @@ def run(controller, proxy):
             tk.Label(dialog, text=title, bg=BG, fg=TEXT).grid(row=index * 2, column=0, sticky="w", padx=16, pady=(10, 2))
             variables[key] = tk.StringVar(value=str(config[key]))
             if key == "backend":
-                entry = ttk.Combobox(dialog, textvariable=variables[key], values=["auto", "vllm", "llamacpp", "ollama", "native"], state="readonly", width=54, style="Meter.TCombobox")
+                entry = ttk.Combobox(dialog, textvariable=variables[key], values=backend_choices(), state="readonly", width=54, style="Meter.TCombobox")
             else:
                 entry = tk.Entry(dialog, textvariable=variables[key], width=57, bg=PANEL, fg=TEXT,
                                  insertbackground=TEXT, selectbackground=BORDER, selectforeground=TEXT)
@@ -208,6 +210,8 @@ def run(controller, proxy):
             guarded(lambda: (uninstall(), root.destroy()))
     menu.add_command(label="Uninstall", command=remove)
     menu.add_separator()
+    menu.add_command(label="Connection capabilities", command=lambda: messagebox.showinfo(
+        "Connection capabilities", format_report(controller.capability_report()), parent=root))
     menu.add_command(label="About readings", command=lambda: messagebox.showinfo(NAME,
         NAME + " " + __version__ + "\n\nRead = native prompt processing speed.\nWrite = native generation speed.\n"
         "Polling time is never the speed denominator.\nHeld readings show their age. Multiple requests are time weighted.\n"
