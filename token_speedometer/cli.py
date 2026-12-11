@@ -23,10 +23,19 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install", action="store_true", help="Install for the current user")
     mode.add_argument("--uninstall", action="store_true")
+    mode.add_argument("--prepare-uninstall", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument("--prepare-update", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--yes", action="store_true", help="Confirm command-line uninstall")
     mode.add_argument("--list-engines", action="store_true", help="List bundled engine integrations without opening a connection")
     mode.add_argument("--check-connection", action="store_true", help="Read timing capabilities without saving settings or submitting inference work")
     args = parser.parse_args()
+    if args.prepare_uninstall or args.prepare_update:
+        from .lifecycle import prepare_installer_removal
+        try:
+            prepare_installer_removal(updating=args.prepare_update)
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.exit(20, str(exc) + "\n")
+        return
     if args.list_engines:
         print(json.dumps(catalogue(), indent=2))
         return
@@ -57,13 +66,23 @@ def main():
     if config["upstream"] in (f"http://127.0.0.1:{config['proxy_port']}", f"http://localhost:{config['proxy_port']}"):
         parser.error("Upstream URL cannot be the capture proxy itself.")
     controller = Controller(config)
-    proxy = CaptureProxy(controller.get_config, controller.store, config["proxy_port"])
-    proxy.start()
+    from .package_identity import is_store_install
+    proxy = None
+    if not is_store_install():
+        try:
+            proxy = CaptureProxy(controller.get_connection_config, controller.store, config["proxy_port"], controller.route_request)
+        except OSError:
+            if config['backend'] != 'auto':
+                raise
+            proxy = CaptureProxy(controller.get_connection_config, controller.store, 0, controller.route_request)
+        if proxy.port != config['proxy_port']:
+            controller.configure({**config, 'proxy_port': proxy.port})
+        proxy.start()
     controller.start()
     try:
         if args.headless or args.samples:
             index = 0
-            while not args.samples or index < args.samples:
+            while (not args.samples or index < args.samples) and not controller.setup.removing:
                 print(json.dumps(controller.snapshot(), allow_nan=False), flush=True)
                 index += 1
                 time.sleep(1)
@@ -74,4 +93,4 @@ def main():
         pass
     finally:
         controller.close()
-        proxy.close()
+        if proxy: proxy.close()

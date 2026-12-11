@@ -3,11 +3,24 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 from .registry import backend_choices
+from .package_identity import package_family
 
 APP_ID = "com.etincelles.TokenMeter"
 OWNER = "etincelles-token-meter-install-v1"
 
 def data_dir():
+    from .managed_install import identity, settings_dir
+    managed = identity()
+    if managed:
+        return settings_dir(managed)
+    if os.name == "nt":
+        family = package_family()
+        if family:
+            from .windows_paths import known_folder
+            return known_folder('local') / 'Packages' / family / 'LocalState'
+        from .package_identity import has_msix_marker
+        if has_msix_marker():
+            raise RuntimeError("This MSIX edition must be launched as an installed Windows package.")
     if os.environ.get("ETINCELLES_TOKEN_METER_HOME"):
         return Path(os.environ["ETINCELLES_TOKEN_METER_HOME"]).expanduser().resolve()
     if os.name == "nt":
@@ -21,7 +34,7 @@ def validate_url(value):
     return value.rstrip("/")
 
 DEFAULTS = {"backend": "auto", "upstream": "http://127.0.0.1:8000", "model": "",
-            "proxy_port": 18630, "always_on_top": True, "auth_env": "", "appearance": "system"}
+            "proxy_port": 18630, "always_on_top": True, "auth_env": "", "appearance": "system", "automatic_setup": None}
 
 def load_config():
     result = dict(DEFAULTS)
@@ -34,6 +47,8 @@ def validate_config(value):
     result = {**DEFAULTS, **value}
     if result["backend"] not in backend_choices():
         raise ValueError("Unknown engine adapter.")
+    if result["automatic_setup"] is not None and type(result["automatic_setup"]) is not bool:
+        raise ValueError("Automatic setup must be enabled, disabled, or awaiting consent.")
     if result["appearance"] not in ("system", "light", "dark"):
         raise ValueError("Appearance must be system, light or dark.")
     result["upstream"] = validate_url(result["upstream"])

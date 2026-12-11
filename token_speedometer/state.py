@@ -15,9 +15,9 @@ class EventStore:
         self.active = {}
         self.latest = None
         self.epoch = 0
-    def begin(self, engine, model):
+    def begin(self, engine, model, upstream=""):
         with self.lock:
-            key = (engine, model or "")
+            key = (engine, model or "", upstream)
             self.active[key] = self.active.get(key, 0) + 1
             self.latest = key
         return key
@@ -33,18 +33,20 @@ class EventStore:
         with self.lock:
             if epoch is not None and epoch != self.epoch:
                 return
-            key = (value["engine"], value.get("model") or "")
+            key = (value["engine"], value.get("model") or "", value.get("upstream", ""))
             self.events[key] = copy.deepcopy(value)
             self.latest = key
             while len(self.events) > 64:
                 oldest = min(self.events, key=lambda k: self.events[k].get("observed_at", 0))
                 del self.events[oldest]
-    def sample(self, model=""):
+    def sample(self, model="", upstream=""):
         with self.lock:
-            candidates = [(k, v) for k, v in self.events.items() if not model or k[1] == model]
+            candidates = [(k, v) for k, v in self.events.items()
+                          if (not model or k[1] == model) and (not upstream or k[2] == upstream)]
             selected = max(candidates, key=lambda pair: pair[1].get("observed_at", 0)) if candidates else None
             value = copy.deepcopy(selected[1]) if selected else empty("Route requests through the local capture proxy to receive native timings.")
-            value["active"] = sum(n for (_, m), n in self.active.items() if not model or m == model)
+            value["active"] = sum(n for (_, m, source), n in self.active.items()
+                                  if (not model or m == model) and (not upstream or source == upstream))
             value["queued"] = 0
             if value["active"] and not selected:
                 value["message"] = "Request running; waiting for native response timing."

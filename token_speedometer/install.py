@@ -97,6 +97,12 @@ def manifest_files(root, manifest):
     return result
 
 def install():
+    from .managed_install import identity
+    if identity():
+        raise RuntimeError("This edition is already managed by the Etincelles installer.")
+    from .package_identity import is_store_install
+    if is_store_install():
+        raise RuntimeError('This edition is installed and updated by Microsoft Store.')
     root = installed_root()
     if root.exists() and any(root.iterdir()):
         owned_root(root)
@@ -125,7 +131,7 @@ def install():
         files.append("launcher.py")
     # Only this fixed application-settings file is included, never an entire folder tree.
     if data_dir().resolve() == root.resolve():
-        files += ["config.json", "config.tmp"]
+        files += ["config.json", "config.tmp", "automatic-setup.json"]
     manifest = {"owner": OWNER, "files": sorted(set(files)), "version": 1}
     (root / "install.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     paths = shortcut_paths()
@@ -148,6 +154,26 @@ def remove_files(root, manifest):
                 pass
 
 def uninstall():
+    from .managed_install import identity
+    managed=identity()
+    if managed:
+        target=managed["root"]/"Uninstall.exe"
+        if not target.is_file() or target.is_symlink():
+            raise RuntimeError("The registered uninstaller is missing. Repair the installation before removing it.")
+        subprocess.Popen([str(target)],creationflags=subprocess.CREATE_NO_WINDOW)
+        return "The Etincelles uninstaller is restoring AI connections before removal."
+    from .package_identity import is_store_install
+    if is_store_install():
+        raise RuntimeError('Remove this edition using Windows Settings > Apps.')
+    if (data_dir()/"automatic-setup.json").exists():
+        from .auto_setup import AutomaticSetup
+        from .state import EventStore
+        setup=AutomaticSetup(EventStore())
+        try:
+            setup.restore_all()
+            if setup.entries or setup.shortcut_entries:
+                raise RuntimeError("Restore AI connections or close the other Token Meter instance before uninstalling.")
+        finally:setup.close()
     root = owned_root(installed_root())
     manifest = json.loads((root / "install.json").read_text(encoding="utf-8"))
     if manifest.get("owner") != OWNER:

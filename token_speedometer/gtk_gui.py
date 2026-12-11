@@ -246,7 +246,7 @@ def run(controller, proxy):
         if dialog.run() == Gtk.ResponseType.OK:
             try:
                 value = validate_config({**config, **{k: e.get_text().strip() for k, e in entries.items()}})
-                if value["upstream"] in (f"http://127.0.0.1:{proxy.port}", f"http://localhost:{proxy.port}"):
+                if proxy and value["upstream"] in (f"http://127.0.0.1:{proxy.port}", f"http://localhost:{proxy.port}"):
                     raise ValueError("Upstream must be the engine, not the capture proxy.")
                 save_config(value)
                 controller.configure(value)
@@ -258,7 +258,10 @@ def run(controller, proxy):
     choose.connect("clicked", settings)
     controls.pack_start(choose, False, False, 0)
     copy = Gtk.Button(label="Copy capture URL")
-    copy.connect("clicked", lambda *_: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(f"http://127.0.0.1:{proxy.port}", -1))
+    if proxy:
+        copy.connect("clicked", lambda *_: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(f"http://127.0.0.1:{proxy.port}", -1))
+    else:
+        copy.set_label("Native monitoring");copy.set_sensitive(False)
     controls.pack_end(copy, False, False, 0)
     box.pack_start(controls, False, False, 0)
     above = Gtk.CheckMenuItem(label="Always on top")
@@ -309,6 +312,12 @@ def run(controller, proxy):
             uninstall()
             window.destroy()
     entry("Uninstall", remove)
+    def use_automatic():
+        config = {**controller.get_config(), 'backend': 'auto', 'model': ''}
+        save_config(config)
+        controller.configure(config)
+    entry('Use automatic detection', use_automatic)
+    entry('Detected engines', lambda: message(controller.connections_report()))
     entry("Connection capabilities", lambda: message(format_report(controller.capability_report())))
     entry("About readings", lambda: message("Read / Write use engine timing, never polling duration.\nHeld readings show their age.\nOllama / LM Studio update native timing at completion.\nNo prompts, responses or keys are logged."))
     entry("Quit", window.destroy)

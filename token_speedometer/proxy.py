@@ -14,8 +14,9 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "accept-encoding"}
 
 class CaptureProxy:
-    def __init__(self, config_getter, store, port=18630):
+    def __init__(self, config_getter, store, port=18630, request_config=None):
         self.config_getter, self.store = config_getter, store
+        self.request_config = request_config
         outer = self
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -56,7 +57,9 @@ class CaptureProxy:
                             model = request_value.get("model", "") if isinstance(request_value, dict) else ""
                         except (ValueError, UnicodeDecodeError):
                             pass
-                    key = outer.store.begin(config["backend"], model)
+                    if outer.request_config:
+                        config = dict(outer.request_config(self.path, model))
+                    key = outer.store.begin(config["backend"], model, config["upstream"])
                     headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
                     headers["Accept-Encoding"] = "identity"
                     for k, v in auth_headers(config).items():
@@ -123,6 +126,7 @@ class CaptureProxy:
                     result = response_timing(value, config["backend"], model, time.monotonic())
                     if result:
                         result["observed_at"] = time.monotonic()
+                        result["upstream"] = config.get("_timing_source", config["upstream"])
                         outer.store.observe(result, epoch)
                 except (ValueError, TypeError, UnicodeDecodeError, KeyError):
                     pass

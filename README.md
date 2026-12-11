@@ -1,8 +1,8 @@
 # Etincelles Token Meter
 
-**Development candidate: 0.4.0.dev2.** This local candidate adds LM Studio native API support on the compatibility foundation. The latest published standalone release remains 0.3.0; publishing this candidate, further integrations and store packages are still pending.
+**Version 0.6.0 - Microsoft Store submission candidate.** The selected Store route is a one-time paid MSIX download using Microsoft Store payments, hosting, signing and updates. MSIX automatic setup uses read-only native feeds, creates no capture proxy and never rewrites AI settings. See [current MSIX readiness](docs/MSIX-NATIVE-READINESS.md). The owner approved US $1.99 with no trial. Store purchase/licence behavior remains unverified; this is not a Store-certified customer release. Earlier MSIX/EXE candidates and their evidence remain separate.
 
-A rounded, borderless desktop bubble in the official **Etincelles green, white and gold** palette, with **Read / prefill** and **Write / decode** speedometers and numeric tok/s readouts. Includes the supplied Etincelles logo, custom window controls, optional always-on-top, start at login, and a user-level uninstaller. Choose an engine endpoint and model; use the same widget with different models.
+A rounded, borderless desktop bubble in the official **Etincelles green, white and gold** palette, with **Read / prefill** and **Write / decode** speedometers and numeric tok/s readouts. Includes the supplied Etincelles logo, custom window controls, optional always-on-top, start at login, and a user-level uninstaller. Automatic mode discovers supported local servers and follows their activity; manual engine/model settings remain available.
 
 The repository was created as AI-token-meter. The application's name is **Etincelles Token Meter**.
 
@@ -33,12 +33,24 @@ See [branding details](docs/BRANDING.md).
 | vLLM | Poll its existing /metrics endpoint | Uncached prefill time; live engine-timed decode when counters are available; completed-request fallback |
 | llama.cpp server | Poll /metrics with server metrics enabled | Native prompt/decode time deltas; server-run average on first connection |
 | Ollama | Send /api/chat or /api/generate requests through this widget's local capture proxy | Native final-response timing; updates when each request finishes |
+| Ollama Windows desktop, supported native timing logs (MSIX) | Automatically follow the existing server.log after consent; verify listener PID | Native printed runner phase rates; no proxy or client changes. Model attribution is unavailable; rates can differ from Ollama API timing |
 | LM Studio native v1 / v0 API | Capture proxy | Final generation speed (Write) from v1 JSON/SSE or v0 JSON; native prefill (Read) and continuous live decode are unavailable |
+| LM Studio native prediction events | Opt-in automatic subscription using the installed lms CLI/local API | Native completed-request Write; Read remains unavailable; no client URL change |
 | Engines returning llama.cpp timings | Capture proxy | Engine-reported prompt and predicted rates |
 | Custom engine | Capture proxy with the documented timing hook | Native measured phase durations supplied by the engine |
 | OpenAI-compatible API with usage counts only | Capture proxy can forward requests | Native timing **unavailable**; counts alone cannot produce phase speed |
 
 Model independence does not mean every engine exposes timing. No GPU-specific library, model download, cloud account or API subscription is required by the widget. An inference engine must already be running. Engine metric names and response extensions vary by version.
+
+### Automatic detection and recovery
+
+Leave the engine set to **auto**. The widget checks common ports and reads the computer's local listening sockets, then identifies supported protocols, including custom ports. It continues watching for newly started or restarted servers. No model files or process command lines are read, no LAN subnet is scanned, and no engine configuration is changed. An explicitly configured remote URL remains an optional seed.
+
+Detected connections stay available simultaneously. The dials show an active/queued connection, otherwise the latest measured activity; **Options > Detected engines** lists all detected endpoints. They are not combined into an invented aggregate speed. Discovery is asynchronous, retries after each scan, and existing connections are sampled roughly once per second. Large numbers of slow listeners can delay a scan. Auto remains enabled after discovery, theme changes and restarts.
+
+Detection and timing access are separate. The MSIX edition automatically connects to available native vLLM/llama.cpp metrics, installed LM Studio event streams, and supported existing Ollama Windows desktop logs. It does not enable missing metrics, restart engines, edit shortcuts or reroute clients; unsupported/missing feeds remain unavailable. After one-time consent, Ollama log processing retains numeric rates only, with honest unknown-model attribution. Protected endpoints still need explicit authorized access. Portable editions retain their earlier capture/integration options. See [supported integration limits](docs/AUTOMATIC-SETUP.md).
+
+Manual overrides and the custom native timing hook remain available. Automatic custom-port enumeration is validated on Windows; Linux uses `ss` when present and common ports otherwise. macOS and Windows ARM packages have not been validated.
 
 ### Connection capabilities and adapter foundation
 
@@ -62,22 +74,30 @@ See the [LM Studio setup guide](docs/LM_STUDIO.md), [measurement details](docs/M
 
 ## Windows
 
+**Microsoft Store MSIX:** version 0.6.0 passed the full local Windows App Certification Kit run with no required failures; one optional static-reference finding is disclosed in [release validation](docs/store/RELEASE-0.6.0.md). Current-PC dark/light, native activity, idle and keyboard checks passed. Microsoft certification and paid Store acquisition are still pending. The approved price is US $1.99, no trial. No public Store availability is claimed.
+
+The MSIX edition connects to supported existing native feeds after consent and has no capture URL. Remove it through Windows Settings > Apps; no client URL restoration is needed. Missing native feeds remain unavailable. Start-at-login is not enabled in this edition.
+
+**Portable executable/source instructions below:** these retain the capture proxy and optional client integration. They are different from the native-only Store edition.
+
 Download a Windows executable from [Releases](https://github.com/Etincelles-Inc/AI-token-meter/releases), when available, or build it using the script below.
 
 1. Open EtincellesTokenMeter.exe.
-2. Choose **Engine / model**. For Ollama use engine ollama and base URL http://127.0.0.1:11434. For vLLM use its server URL, commonly http://127.0.0.1:8000.
+2. Leave **auto** selected. Already running supported local servers are detected; start a server later and the widget keeps looking. Existing installations pinned to a manual engine can choose **Options > Use automatic detection**.
 3. With vLLM or llama.cpp metrics, readings arrive without changing application requests.
 4. With Ollama, click **Copy capture URL** and use that URL in the application's Ollama connection. The default is http://127.0.0.1:18630. Keep the widget open while using this URL.
 
-The capture URL is the base URL: retain /api/chat, /api/generate or the appropriate API path used by the client. Requests sent directly to Ollama do not pass through the widget and cannot be measured by it. Ollama's OpenAI compatibility endpoint may omit native timings; use its native /api endpoints for readings.
+The capture URL is the base URL: retain /api/chat, /api/generate or the appropriate API path used by the client. In the portable capture path, direct Ollama requests bypass the proxy. The MSIX native-log path can observe supported direct requests after consent. Ollama's OpenAI compatibility endpoint may omit native timings; use its native /api endpoints for readings.
 
-For shortcuts, choose **Options > Install for this user**, then open the installed shortcut. Installation requires no administrator rights. Start at login is optional.
+For standalone executable shortcuts, choose **Options > Install for this user**, then open the installed shortcut. Installation requires no administrator rights. Start at login is optional.
 
 To remove it, choose **Options > Uninstall**, the **Uninstall Etincelles Token Meter** Start menu shortcut, or run the executable with --uninstall --yes. Close other instances first. Change clients back to the engine's original base URL before removing or closing a capture proxy they use.
 
+The MSIX edition is installed/updated by Microsoft Store and removed through **Windows Settings > Apps**. Its settings are kept in package LocalState, separate from standalone settings. Self-install/uninstall and the standalone start-at-login shortcut are disabled in this edition. See [current Store preparation](docs/MSIX-NATIVE-READINESS.md).
+
 ## Python source / Linux
 
-Python 3.10+ and a desktop GUI are required. The runtime uses Python's standard library. Windows Python normally includes Tk. Linux needs either Tkinter, or GTK 3 with PyGObject and Cairo; the widget automatically falls back to GTK when Tkinter is absent. For example, Ubuntu packages python3-tk or python3-gi plus python3-cairo and gir1.2-gtk-3.0 provide these frontends.
+Python 3.10+ and a desktop GUI are required. The runtime uses Python's standard library and PyYAML for safe, byte-preserving supported-client setup. Install source dependencies with `python -m pip install .`. Windows Python normally includes Tk. Linux needs either Tkinter, or GTK 3 with PyGObject and Cairo; the widget automatically falls back to GTK when Tkinter is absent. For example, Ubuntu packages python3-tk or python3-gi plus python3-cairo and gir1.2-gtk-3.0 provide these frontends.
 
 From a checkout:
 - python -m token_speedometer

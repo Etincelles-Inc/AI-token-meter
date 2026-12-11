@@ -164,6 +164,13 @@ def series(text):
 
 def fetch(url, config, timeout=3):
     request = urllib.request.Request(url, headers={"Accept": "application/json, text/plain", **auth_headers(config)})
+    if config.get("_discovery"):
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        with opener.open(request, timeout=timeout) as response:
+            return response.read(4_000_000).decode("utf-8")
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read(4_000_000).decode("utf-8")
 
@@ -178,34 +185,61 @@ def models(config, backend=None):
     value = json.loads(fetch(config["upstream"] + spec.models_path, config))
     return [item[spec.model_id] for item in value.get(spec.models_collection, [])]
 
+def probe_engine(candidate, timeout=1):
+    """Identify native protocols, not just a generic OpenAI-compatible URL."""
+    base = candidate["upstream"]
+    try:
+        identity = json.loads(fetch(base + '/__token_speedometer__/state', candidate, timeout=timeout))
+        if isinstance(identity, dict) and {'read', 'write', 'online'}.issubset(identity):
+            return None
+    except (OSError, ValueError):
+        pass
+    try:
+        parsed = series(fetch(base + "/metrics", candidate, timeout=timeout))
+        for spec in engines():
+            if spec.metrics_prefix and any(n.startswith(spec.metrics_prefix) for n, _, _ in parsed):
+                result = {**candidate, "backend": spec.key}
+                try:
+                    result["_models"] = models(result)
+                except (OSError, ValueError, KeyError, TypeError):
+                    result["_models"] = []
+                return result
+    except (OSError, ValueError):
+        pass
+    for spec in engines():
+        if spec.has_health_check:
+            try:
+                if spec.models_loader:
+                    names = globals()[spec.models_loader](candidate, timeout=timeout)
+                else:
+                    value = json.loads(fetch(base + spec.health_path, candidate, timeout=timeout))
+                    if not isinstance(value, dict) or not isinstance(value.get("version"), str):
+                        continue
+                    tags = json.loads(fetch(base + "/api/tags", candidate, timeout=timeout))
+                    if not isinstance(tags, dict) or not isinstance(tags.get("models"), list):
+                        continue
+                    names = [x["name"] for x in tags["models"] if isinstance(x, dict) and isinstance(x.get("name"), str)]
+                return {**candidate, "backend": spec.key, "_models": names}
+            except (OSError, ValueError):
+                pass
+    try:
+        props=json.loads(fetch(base+"/props",candidate,timeout=timeout))
+        if isinstance(props,dict) and {"default_generation_settings","total_slots"}.issubset(props):
+            result={**candidate,"backend":"llamacpp","_metrics_disabled":True}
+            result["_models"]=models(result)
+            return result
+    except (OSError,ValueError,KeyError,TypeError):
+        pass
+    return None
+
 def detect(config):
     if config["backend"] != "auto":
         return dict(config)
-    bases = [config["upstream"]]
-    if config["upstream"] == "http://127.0.0.1:8000":
-        bases += ["http://127.0.0.1:11434", "http://127.0.0.1:8080", "http://127.0.0.1:1234"]
-    for base in bases:
-        candidate = {**config, "upstream": base}
-        try:
-            parsed = series(fetch(base + "/metrics", candidate, timeout=1))
-            for spec in engines():
-                if spec.metrics_prefix and any(n.startswith(spec.metrics_prefix) for n, _, _ in parsed):
-                    return {**candidate, "backend": spec.key}
-        except (OSError, ValueError):
-            pass
-        for spec in engines():
-            if spec.has_health_check:
-                try:
-                    if spec.models_loader:
-                        spec.check_health(candidate, timeout=1)
-                    else:
-                        value = json.loads(fetch(base + spec.health_path, candidate, timeout=1))
-                        if not isinstance(value, dict) or "version" not in value:
-                            continue
-                    return {**candidate, "backend": spec.key}
-                except (OSError, ValueError):
-                    pass
-    raise RuntimeError("No supported engine found. Choose Engine / model.")
+    from .discovery import discover
+    found = discover(config, probe_engine)
+    if found:
+        return found[0]
+    raise RuntimeError("Looking for a supported engine. Automatic discovery will retry.")
 
 class VllmMetricsAdapter:
     def __init__(self):

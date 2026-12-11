@@ -5,6 +5,8 @@ from .adapters import detect, fetch
 from .registry import get_engine
 from .capabilities import build_report
 from .state import EventStore, empty
+from .automatic import AutoMonitor
+from .auto_setup import AutomaticSetup
 
 class Controller:
     def __init__(self, config):
@@ -12,6 +14,9 @@ class Controller:
         self.config = dict(config)
         self.value = empty()
         self.store = EventStore()
+        self.automatic = AutoMonitor(self.store)
+        self.setup = AutomaticSetup(self.store)
+        self.setup.recover()
         self.stopped = threading.Event()
         self.revision = 0
         self.thread = threading.Thread(target=self.poll, daemon=True, name="engine-metrics")
@@ -20,7 +25,9 @@ class Controller:
     def configure(self, config):
         with self.lock:
             self.config = dict(config)
+            self.setup.reset()
             self.store.clear()
+            self.automatic.reset()
             self.revision += 1
             self.value = empty()
     def update_view_settings(self, **settings):
@@ -32,9 +39,24 @@ class Controller:
         with self.lock: return copy.deepcopy(self.value)
     def capability_report(self):
         with self.lock:
-            return build_report(self.config, self.value)
+            config = self.automatic.route() if self.config['backend'] == 'auto' else self.config
+            return build_report(config, self.value)
+    def get_connection_config(self):
+        config = self.get_config()
+        return self.automatic.route() if config['backend'] == 'auto' else config
+    def route_request(self, path, model):
+        config = self.get_config()
+        return self.automatic.route(path, model) if config['backend'] == 'auto' else config
+    def connections_report(self):
+        if self.get_config()['backend'] == 'auto':
+            return self.automatic.report()
+        config = self.get_config()
+        return 'Manual connection: ' + config['backend'] + ' - ' + config['upstream']
     def start(self): self.thread.start()
-    def close(self): self.stopped.set()
+    def close(self):
+        self.stopped.set()
+        self.automatic.close()
+        self.setup.close()
     def poll(self):
         seen, adapter, resolved = -1, None, None
         health_at = 0
@@ -42,6 +64,14 @@ class Controller:
             with self.lock:
                 revision, config = self.revision, dict(self.config)
             try:
+                if config['backend'] == 'auto':
+                    value = self.automatic.sample(config)
+                    self.setup.tick(config, value.get("connections", []), time.monotonic())
+                    with self.lock:
+                        if revision == self.revision:
+                            self.value = value
+                    self.stopped.wait(1)
+                    continue
                 if revision != seen:
                     resolved = detect(config)
                     spec = get_engine(resolved["backend"])
@@ -58,10 +88,11 @@ class Controller:
                     if spec.has_health_check and time.monotonic() - health_at > 5:
                         spec.check_health(resolved)
                         health_at = time.monotonic()
-                    value = self.store.sample(resolved.get("model", ""))
+                    value = self.store.sample(resolved.get("model", ""), resolved["upstream"])
                     value["engine"] = value.get("engine") or backend
                     value["model"] = value.get("model") or resolved.get("model", "")
                     value["online"] = spec.has_health_check or value["online"] or value["active"] > 0
+                self.setup.tick(config, [{"engine": spec.name, "upstream": resolved["upstream"], "online": value.get("online")}], time.monotonic())
                 with self.lock:
                     if revision == self.revision:
                         self.value = value

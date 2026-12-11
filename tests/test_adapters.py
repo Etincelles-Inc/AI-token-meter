@@ -40,7 +40,7 @@ class AdapterTests(unittest.TestCase):
         def fake(url, *_args, **_kwargs):
             if url.endswith("/metrics"):
                 raise OSError("404")
-            return '{"version":"1.0"}'
+            return '{"models":[]}' if url.endswith('/api/tags') else '{"version":"1.0"}'
         with patch("token_speedometer.adapters.fetch", side_effect=fake):
             result = detect(validate_config({"upstream": "http://127.0.0.1:11434"}))
         self.assertEqual(result["backend"], "ollama")

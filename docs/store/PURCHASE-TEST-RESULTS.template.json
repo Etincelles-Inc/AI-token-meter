@@ -1,0 +1,60 @@
+{
+  "store_id": "9NPH99L94WFN",
+  "package_version": "0.6.0.0",
+  "package_sha256": "8edcdc5944916d737b5ab7c8ba250d17225b19f58af4816889e8d42efdf3de4b",
+  "audience": "pending owner approval",
+  "price_and_markets": "US $1.99 approved; markets pending",
+  "store_submission": "not submitted",
+  "os_build": null,
+  "tested_at": null,
+  "cases": {
+    "paid_purchase": {
+      "status": "pending",
+      "notes": ""
+    },
+    "cancelled_checkout": {
+      "status": "pending",
+      "notes": ""
+    },
+    "outside_audience": {
+      "status": "pending",
+      "notes": ""
+    },
+    "native_monitoring": {
+      "status": "pending",
+      "notes": ""
+    },
+    "reinstall": {
+      "status": "pending",
+      "notes": ""
+    },
+    "offline": {
+      "status": "pending",
+      "notes": ""
+    },
+    "store_interruption": {
+      "status": "pending",
+      "notes": ""
+    },
+    "higher_version_update": {
+      "status": "pending",
+      "notes": ""
+    },
+    "removal_during_inference": {
+      "status": "pending",
+      "notes": ""
+    },
+    "authorized_refund": {
+      "status": "pending",
+      "notes": ""
+    },
+    "clean_device_and_ui": {
+      "status": "pending",
+      "notes": ""
+    }
+  },
+  "app_side_license_gate_implemented": false,
+  "public_release_approved": false,
+  "price_usd": 1.99,
+  "trial": false
+}

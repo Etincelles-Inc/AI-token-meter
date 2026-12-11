@@ -1,0 +1,226 @@
+"""Customer-facing discovery, recovery, source isolation, and routing regressions."""
+import concurrent.futures
+import json
+import os
+import threading
+import unittest
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
+from token_speedometer.adapters import detect, fetch, probe_engine, response_timing
+from token_speedometer.automatic import AutoMonitor
+from token_speedometer.config import validate_config
+from token_speedometer.controller import Controller
+from token_speedometer.discovery import candidate_urls, discover, MAX_CANDIDATES
+from token_speedometer.state import EventStore
+from token_speedometer.proxy import CaptureProxy
+
+class Engine:
+    def __init__(self, kind="llamacpp", model="one"):
+        self.kind, self.model, self.tokens, self.active, self.headers = kind, model, 0, 0, []
+        outer = self
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                outer.headers.append((self.path, self.headers.get("Authorization")))
+                if self.path == "/metrics" and outer.kind in ("llamacpp", "vllm"):
+                    if outer.kind == "llamacpp":
+                        value = "\n".join(f"llamacpp:{k} {v}" for k,v in {
+                            "prompt_tokens_total":outer.tokens*20,"prompt_seconds_total":outer.tokens/100,
+                            "tokens_predicted_total":outer.tokens,"tokens_predicted_seconds_total":outer.tokens/50,
+                            "requests_processing":outer.active}.items())
+                    else:
+                        value = "\n".join(f'vllm:{k}{{model_name="{outer.model}"}} {v}' for k,v in {
+                            "generation_tokens_total":outer.tokens,"prompt_tokens_total":outer.tokens*20,
+                            "num_requests_running":outer.active,"num_requests_waiting":0}.items())
+                    body=value.encode(); content="text/plain"
+                elif self.path == "/v1/models" and outer.kind in ("llamacpp","vllm"):
+                    body=json.dumps({"data":[{"id":outer.model}]}).encode();content="application/json"
+                elif self.path == "/api/version" and outer.kind=="ollama":
+                    body=b'{"version":"0.12.0"}';content="application/json"
+                elif self.path == "/api/tags" and outer.kind=="ollama":
+                    body=json.dumps({"models":[{"name":outer.model}]}).encode();content="application/json"
+                else:
+                    self.send_error(404);return
+                self.send_response(200);self.send_header("Content-Type",content)
+                self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        self.server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+        self.url=f"http://127.0.0.1:{self.server.server_port}"
+    def close(self):
+        self.server.shutdown();self.server.server_close();self.thread.join(2)
+
+class DiscoveryTests(unittest.TestCase):
+    def test_custom_listener_ipv4_ipv6_and_proxy_exclusion_are_bounded(self):
+        addresses=[("0.0.0.0",23456),("::",23457),("127.0.0.1",18630),("192.168.1.5",23458)]
+        addresses += [("127.0.0.1",p) for p in range(30000,30400)]
+        with patch("token_speedometer.discovery.listening_addresses",return_value=addresses):
+            found=candidate_urls(validate_config({}))
+        self.assertIn("http://127.0.0.1:23456",found)
+        self.assertIn("http://[::1]:23457",found)
+        self.assertIn("http://192.168.1.5:23458",found)
+        self.assertNotIn("http://127.0.0.1:18630",found)
+        self.assertLessEqual(len(found),MAX_CANDIDATES)
+
+    @unittest.skipUnless(os.name == "nt", "Windows OS listener integration")
+    def test_windows_listener_metadata_finds_custom_port_without_a_seed(self):
+        engine=Engine()
+        try:
+            self.assertIn(engine.url,candidate_urls(validate_config({})))
+        finally:engine.close()
+
+    def test_non_http_listener_does_not_hide_a_healthy_engine(self):
+        import http.client
+        engine=Engine()
+        try:
+            def probe(config, timeout):
+                if config["upstream"].endswith(":1"):
+                    raise http.client.BadStatusLine("not HTTP")
+                return probe_engine(config, timeout)
+            with patch("token_speedometer.discovery.candidate_urls", return_value=["http://127.0.0.1:1",engine.url]):
+                found=discover(validate_config({}),probe)
+            self.assertEqual([x["upstream"] for x in found],[engine.url])
+        finally:engine.close()
+
+    def test_real_protocol_detection_on_an_arbitrary_port(self):
+        engine=Engine()
+        try:
+            config=validate_config({})
+            with patch("token_speedometer.discovery.candidate_urls",return_value=[engine.url]):
+                found=discover(config,probe_engine)
+            self.assertEqual([(x["backend"],x["upstream"],x["_models"]) for x in found],
+                             [("llamacpp",engine.url,["one"])])
+        finally:engine.close()
+
+    def test_saved_credential_is_never_sent_to_another_discovered_port(self):
+        first,second=Engine(),Engine()
+        try:
+            config=validate_config({"upstream":first.url,"auth_env":"METER_TEST_KEY"})
+            with patch.dict(os.environ,{"METER_TEST_KEY":"private-test-value"}), \
+                 patch("token_speedometer.discovery.candidate_urls",return_value=[first.url,second.url]):
+                self.assertEqual(len(discover(config,probe_engine)),2)
+            self.assertTrue(any(key=="Bearer private-test-value" for _,key in first.headers))
+            self.assertTrue(second.headers)
+            self.assertTrue(all(key is None for _,key in second.headers))
+        finally:first.close();second.close()
+
+    def test_discovery_rejects_redirects_instead_of_contacting_another_host(self):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                self.send_response(302);self.send_header("Location","http://192.0.2.1:1234/leak");self.end_headers()
+        server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            with self.assertRaises(urllib.error.HTTPError):
+                fetch(f"http://127.0.0.1:{server.server_port}/metrics",{"_discovery":True},timeout=.3)
+        finally:server.shutdown();server.server_close();thread.join(2)
+
+    def test_other_meter_proxy_is_not_mistaken_for_an_engine(self):
+        engine=Engine()
+        proxy=CaptureProxy(lambda:{"backend":"llamacpp","upstream":engine.url},EventStore(),0)
+        proxy.start()
+        try:
+            self.assertIsNone(probe_engine({"upstream":f"http://127.0.0.1:{proxy.port}","_discovery":True},timeout=.3))
+        finally:proxy.close();engine.close()
+
+    def test_generic_version_endpoint_is_not_sufficient_for_identification(self):
+        with patch("token_speedometer.adapters.fetch",return_value='{"version":"1.0"}'):
+            self.assertIsNone(probe_engine({"upstream":"http://127.0.0.1:12345"}))
+
+class AutomaticTests(unittest.TestCase):
+    def setUp(self):
+        self.first,self.second=Engine(model="first"),Engine(model="second")
+        self.store=EventStore();self.monitor=AutoMonitor(self.store)
+        self.config=validate_config({})
+        self.found=[{"backend":"llamacpp","upstream":e.url,"_models":[e.model],"_discovery":True} for e in (self.first,self.second)]
+        self.monitor._merge(self.found)
+        self.monitor.signature=tuple(self.config.get(k) for k in ("upstream","model","auth_env","proxy_port"))
+        self.monitor.next_discovery=1000
+    def tearDown(self):
+        self.monitor.close();self.first.close();self.second.close()
+
+    def test_two_servers_are_watched_and_new_activity_switches_the_dial(self):
+        initial=self.monitor.sample(self.config,now=1)
+        self.assertEqual(len(initial["connections"]),2)
+        self.first.tokens=100
+        value=self.monitor.sample(self.config,now=2)
+        self.assertEqual(value["model"],"first")
+        self.assertEqual(value["write"]["rate"],50)
+        self.second.tokens=200
+        value=self.monitor.sample(self.config,now=3)
+        self.assertEqual(value["model"],"second")
+        self.assertEqual(value["write"]["rate"],50)
+
+    def test_offline_engine_does_not_pin_auto_to_a_dead_connection(self):
+        self.monitor.sample(self.config,now=1)
+        self.first.tokens=100;self.monitor.sample(self.config,now=2)
+        self.first.server.shutdown();self.first.server.server_close()
+        self.second.active=1
+        value=self.monitor.sample(self.config,now=3)
+        self.assertEqual(value["model"],"second")
+        self.assertTrue(value["online"])
+
+    def test_discovery_adds_new_server_and_counter_reset_is_not_negative(self):
+        self.monitor._merge(self.found[:1])
+        self.monitor.sample(self.config,now=1)
+        self.first.tokens=200;self.monitor.sample(self.config,now=2)
+        self.monitor._merge(self.found)
+        self.first.tokens=0;self.second.active=1
+        value=self.monitor.sample(self.config,now=3)
+        self.assertEqual(value["model"],"second")
+        for c in value["connections"]:
+            self.assertTrue(c["write"]["rate"] is None or c["write"]["rate"]>=0)
+
+    def test_route_uses_the_requested_model_without_mutating_auto_preferences(self):
+        self.monitor.sample(self.config,now=1)
+        route=self.monitor.route("/v1/chat/completions","second")
+        self.assertEqual(route["upstream"],self.second.url)
+        self.assertEqual(self.config["backend"],"auto")
+        self.assertEqual(self.config["model"],"")
+        with self.assertRaises(RuntimeError):
+            self.monitor.route("/api/chat","first")
+
+    def test_discovery_failure_retries_without_configuration_changes(self):
+        self.monitor.next_discovery=0
+        with patch("token_speedometer.automatic.discover",return_value=self.found) as discover_call:
+            self.monitor.sample(self.config,now=1)
+            self.monitor.future.result(timeout=2)
+            self.monitor.sample(self.config,now=2)
+            self.monitor.sample(self.config,now=11)
+            self.monitor.future.result(timeout=2)
+        self.assertEqual(discover_call.call_count,2)
+        self.assertEqual(self.config["backend"],"auto")
+
+    def test_capture_measurements_are_isolated_by_endpoint_even_with_same_model(self):
+        for source,seconds in ((self.first.url,1),(self.second.url,2)):
+            value=response_timing({"done":True,"model":"shared","eval_count":100,
+                                  "eval_duration":seconds*1000000000},"ollama","",1)
+            value["upstream"]=source
+            self.store.observe(value)
+        self.assertEqual(self.store.sample("shared",self.first.url)["write"]["rate"],100)
+        self.assertEqual(self.store.sample("shared",self.second.url)["write"]["rate"],50)
+        key=self.store.begin("ollama","shared",self.first.url)
+        self.assertEqual(self.store.sample("shared",self.second.url)["active"],0)
+        self.store.finish(key)
+
+    def test_vllm_model_changes_select_busy_model_automatically(self):
+        other=Engine("vllm","alpha")
+        try:
+            self.monitor._merge([{"backend":"vllm","upstream":other.url,"_discovery":True}])
+            self.first.active=self.second.active=0
+            other.active=1
+            value=self.monitor.sample(self.config,now=1)
+            self.assertEqual(value["model"],"alpha")
+            other.model="beta"
+            value=self.monitor.sample(self.config,now=2)
+            self.assertEqual(value["model"],"beta")
+        finally:other.close()
+
+class PreferenceTests(unittest.TestCase):
+    def test_view_settings_do_not_convert_auto_to_a_fixed_engine(self):
+        controller=Controller(validate_config({}))
+        try:
+            controller.update_view_settings(appearance="dark")
+            self.assertEqual(controller.get_config()["backend"],"auto")
+        finally:controller.close()

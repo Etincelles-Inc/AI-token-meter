@@ -130,7 +130,10 @@ def run(controller, proxy):
         root.clipboard_clear()
         root.clipboard_append(f"http://127.0.0.1:{proxy.port}")
         status.set("Capture URL copied. Use it in place of your engine's base URL.")
-    pill_button(controls, "Copy capture URL", copied).pack(side="right")
+    if proxy:
+        pill_button(controls, "Copy capture URL", copied).pack(side="right")
+    else:
+        pill_button(controls, "Connection details", lambda: messagebox.showinfo("Native monitoring", controller.setup.report(), parent=root)).pack(side="right")
     combo_style = ttk.Style(root)
     combo_style.theme_use("clam")
     def style_inputs():
@@ -162,14 +165,17 @@ def run(controller, proxy):
             else:
                 entry = tk.Entry(dialog, textvariable=variables[key], width=57, bg=PANEL, fg=TEXT,
                                  insertbackground=TEXT, selectbackground=BORDER, selectforeground=TEXT)
+            if key == "proxy_port" and proxy is None:entry.configure(state="disabled")
             entry.grid(row=index * 2 + 1, column=0, padx=16, sticky="ew")
         note = "vLLM / llama.cpp: poll engine metrics.\nOllama / LM Studio / native: send application requests through the capture URL.\nCapture port changes take effect after reopening this widget."
+        if proxy is None:
+            note = "Native monitoring connects without changing AI client addresses.\nOllama uses supported existing desktop logs; LM Studio uses native events.\nServers without accessible native timing remain unavailable."
         tk.Label(dialog, text=note, bg=BG, fg=MUTED, justify="left").grid(row=10, column=0, padx=16, pady=12, sticky="w")
         def apply():
             try:
                 from .config import validate_config
                 value = validate_config({**config, **{k: v.get().strip() for k, v in variables.items()}})
-                if value["upstream"] in (f"http://127.0.0.1:{proxy.port}", f"http://localhost:{proxy.port}"):
+                if proxy and value["upstream"] in (f"http://127.0.0.1:{proxy.port}", f"http://localhost:{proxy.port}"):
                     raise ValueError("The upstream must be the engine, not this widget's capture port.")
                 save_config(value)
                 controller.configure(value)
@@ -207,9 +213,60 @@ def run(controller, proxy):
     menu.add_command(label="Install for this user", command=lambda: guarded(lambda: messagebox.showinfo(NAME, "Installed in " + install(), parent=root)))
     def remove():
         if messagebox.askyesno("Uninstall " + NAME, "Remove this widget, its settings and its shortcuts?", parent=root):
-            guarded(lambda: (uninstall(), root.destroy()))
+            def remove_integrations():
+                controller.setup.restore_all()
+                if controller.setup.entries or controller.setup.shortcut_entries:
+                    raise RuntimeError("Some AI settings changed independently. Review Automatic setup before uninstalling.")
+                uninstall()
+                root.destroy()
+            guarded(remove_integrations)
     menu.add_command(label="Uninstall", command=remove)
+    from .package_identity import is_store_install
+    if is_store_install():
+        menu.entryconfigure("Install for this user", label="Installed by Microsoft Store", state="disabled")
+        menu.entryconfigure("Uninstall", label="Remove via Windows Settings > Apps", state="disabled")
+        menu.entryconfigure("Start at login", state="disabled")
+    from .managed_install import identity as managed_identity
+    if managed_identity():
+        menu.entryconfigure("Install for this user", label="Installed by Etincelles installer", state="disabled")
+        menu.entryconfigure("Start at login", state="disabled")
     menu.add_separator()
+    def use_automatic():
+        config = {**controller.get_config(), 'backend': 'auto', 'model': ''}
+        save_config(config)
+        controller.configure(config)
+    menu.add_command(label='Use automatic detection', command=lambda: guarded(use_automatic))
+    menu.add_command(label='Detected engines', command=lambda: messagebox.showinfo(
+        'Detected engines', controller.connections_report(), parent=root))
+    def automatic_setup():
+        if controller.get_config().get("automatic_setup") is True:
+            messagebox.showinfo("Automatic setup", controller.setup.report(), parent=root)
+            return
+        if is_store_install():
+            description = ("Connect supported local AI statistics automatically?\n\n"
+                "This edition connects to existing native metrics, LM Studio events and supported Ollama desktop timing logs without changing other AI applications. "
+                "Events/log lines may contain model text; it is processed only in memory and discarded. Only numeric timing and model identifiers are retained. "
+                "You can disable it through Restore AI connections.")
+        else:
+            description = ("Let Token Meter connect supported local AI integrations automatically?\n\n"
+                "Supported Continue Ollama connections can be updated while the widget runs, with recovery records and restoration on normal close. "
+                "LM Studio native events need no client connection change.\n\n"
+                "Supported llama.cpp shortcuts can enable metrics on the next engine start. Running engines are not restarted. "
+                "Other settings stay unchanged. Unexpected termination may require reopening Token Meter to restore a connection.")
+        enabled = messagebox.askyesno("Enable automatic setup", description, parent=root)
+        config = {**controller.get_config(), "automatic_setup": enabled}
+        save_config(config)
+        controller.configure(config)
+    def restore_setup():
+        config = {**controller.get_config(), "automatic_setup": False}
+        save_config(config)
+        controller.configure(config)
+        controller.setup.restore_all()
+        messagebox.showinfo("Automatic setup", "Automatic integrations disabled. " + controller.setup.report(), parent=root)
+    menu.add_command(label="Automatic setup", command=lambda: guarded(automatic_setup))
+    menu.add_command(label="Restore AI connections", command=lambda: guarded(restore_setup))
+    if controller.get_config().get("automatic_setup") is None:
+        root.after(700, automatic_setup)
     menu.add_command(label="Connection capabilities", command=lambda: messagebox.showinfo(
         "Connection capabilities", format_report(controller.capability_report()), parent=root))
     menu.add_command(label="About readings", command=lambda: messagebox.showinfo(NAME,
@@ -298,6 +355,9 @@ def run(controller, proxy):
             variable.set(text)
     def refresh():
         nonlocal last_dials
+        if controller.setup.removing:
+            root.destroy()
+            return
         value = idle_display.apply(time.monotonic(), controller.snapshot())
         paint_dials(value)
         set_text(engine, (value["engine"] or "Engine") + ("  /  Connected" if value["online"] else "  /  Waiting"))
@@ -306,6 +366,11 @@ def run(controller, proxy):
         if value.get("cache") is not None:
             text += f"   KV cache {value['cache'] * 100:.1f}%"
         set_text(status, text)
+        # Connection/model messages may wrap after the borderless window is shown.
+        root.update_idletasks()
+        needed = (frame.winfo_reqwidth(), frame.winfo_reqheight())
+        if root.state() == "normal" and (root.winfo_width(), root.winfo_height()) != needed:
+            root.geometry(f"{needed[0]}x{needed[1]}")
         root.after(250, refresh)
     refresh()
     root.after(2000, poll_appearance)
