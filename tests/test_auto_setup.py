@@ -133,7 +133,7 @@ class NativeEventTests(unittest.TestCase):
 class ShortcutTests(unittest.TestCase):
     def test_native_shortcut_metrics_enable_and_exact_argument_restore(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);link=root/'llama-test.lnk'
+            root=Path(temporary).resolve();link=root/'llama-test.lnk'
             from token_speedometer.metrics_setup import powershell
             target=str(root/'llama-server.exe');Path(target).write_bytes(b'Non-executed shortcut fixture')
             original='--host 127.0.0.1 --port 28763 --api-key PRIVATE-LOCAL-KEY'

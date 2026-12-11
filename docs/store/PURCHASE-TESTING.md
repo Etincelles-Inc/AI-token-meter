@@ -26,9 +26,9 @@ MakeAppx validation, exact manifest identity, Windows-computed family, x64 execu
 
 ## Decisions required before a test submission
 
-- Owner approved **US $1.99 base price with no free trial** on 2026-12-11. Markets remain to be selected. This records the decision; Partner Center has not been changed.
+- Owner approved **US $1.99 base price with no free trial** on 2026-12-11. The owner selected **all available markets**. This records the decision; Partner Center has not been changed.
 - **No free trial** is owner-approved. Trial detection/expiry is not implemented; leave trial options disabled.
-- Owner approves final listing, screenshots, support/privacy URLs, runFullTrust declaration, age-rating answers and this exact candidate. Local certification and current-PC visual/keyboard checks are complete. Screen-reader, multiple-monitor DPI, native LM Studio end-to-end and clean-machine/runtime checks remain open; see [readiness](../MSIX-NATIVE-READINESS.md).
+- Recommended public privacy/support pages and a [current listing draft](LISTING-0.6.0.md) are prepared. Owner reviews final listing, screenshots, runFullTrust declaration, age-rating answers and this exact submission. Local certification and current-PC visual/keyboard checks are complete. Screen-reader, multiple-monitor DPI, native LM Studio end-to-end and clean-machine/runtime checks remain open; see [readiness](../MSIX-NATIVE-READINESS.md).
 - Owner supplies tester Microsoft accounts privately in Partner Center and approves a restricted test submission. No tester email or payment details belong in this repository.
 
 ## Restricted first Store delivery (after approval)

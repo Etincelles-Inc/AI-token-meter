@@ -1,6 +1,6 @@
 # Selected Store route - native-only MSIX 0.6.0
 
-Owner decision (2026-12-11): **US $1.99 base price, no free trial**. These choices are approved; test markets and the private-audience submission still require selection/approval in Partner Center. Earlier development-package observations remain historical.
+Owner decision (2026-12-11): **US $1.99 base price, no free trial**. The owner also selected all available markets and delegated the recommended GitHub privacy/support pages. These choices are recorded; the private-audience submission and its specific revision still require approval in Partner Center. Earlier development-package observations remain historical.
 
 The owner selected MSIX with Microsoft Store payments on 2026-12-10, superseding external activation. The intended release is a one-time paid Store download, with Microsoft hosting/signing/updates and Store-managed purchase licensing. No separate checkout or activation backend is planned. The development executable remains unlocked. On 2026-12-11 an unsigned 0.6.0.0 x64 candidate was built for reserved Store product 9NPH99L94WFN, with exact manifest identity and Windows-computed package family verified. Price and Store purchase/licence validation remain pending. Nothing is submitted or published. See [purchase-test preparation](store/PURCHASE-TESTING.md).
 

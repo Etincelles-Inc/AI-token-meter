@@ -1,3 +1,5 @@
+> Current 0.6.0 submission draft: [listing and links](store/LISTING-0.6.0.md), [privacy](store/PRIVACY.md), [support](store/SUPPORT.md). Earlier listing text below is historical.
+
 > Current commerce decision (2026-12-10): one-time paid MSIX download through Microsoft Store payments. External activation is superseded. The historical listing below is not the final 0.6 listing; follow [current readiness](MSIX-NATIVE-READINESS.md) and [purchase/licensing plan](ACTIVATION.md).
 
 > The text below describes the earlier 0.4.0rc1 MSIX candidate. The 0.5.0.dev2 traditional-installer candidate adds supported automatic integration and restore-before-remove behavior; its customer listing/privacy text must be reviewed against [WIN32-STORE-READINESS.md](WIN32-STORE-READINESS.md) before submission. Do not reuse historical removal/configuration claims for a new release.

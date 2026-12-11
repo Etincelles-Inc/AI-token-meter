@@ -15,7 +15,7 @@ from token_speedometer.state import EventStore
 
 class RemovalTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.home=Path(self.tmp.name)
+        self.tmp=tempfile.TemporaryDirectory();self.home=Path(self.tmp.name).resolve()
         self.folder=self.home/'state';client=self.home/'.continue';client.mkdir()
         self.path=client/'config.yaml'
         self.original=b'models:\r\n  - name: Coder\r\n    provider: ollama\r\n    model: fixture\r\n    apiBase: http://127.0.0.1:11434 # preserve\r\n'
@@ -107,7 +107,7 @@ class InstallerIdentityTests(unittest.TestCase):
     @unittest.skipUnless(os.name=='nt','Windows installer identity')
     def test_managed_preferences_ignore_inherited_environment_and_isolate_test_install(self):
         with tempfile.TemporaryDirectory() as tmp:
-            local=Path(tmp);install=local/'Programs/Etincelles Token Meter Test';install.mkdir(parents=True)
+            local=Path(tmp).resolve();install=local/'Programs/Etincelles Token Meter Test';install.mkdir(parents=True)
             (install/'distribution.json').write_text(json.dumps({'owner':OWNER,'test_only':True}))
             with patch('sys.frozen',True,create=True),patch('sys.executable',str(install/'EtincellesTokenMeter.exe')),patch('token_speedometer.windows_paths.known_folder',return_value=local):
                 found=identity();self.assertTrue(found['test_only'])

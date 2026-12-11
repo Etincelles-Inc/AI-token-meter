@@ -1,6 +1,6 @@
 # Microsoft Store purchase and licensing plan
 
-Owner decision (2026-12-11): **US $1.99 base price, no free trial**. These choices are approved; test markets and the private-audience submission still require selection/approval in Partner Center. Earlier development-package observations remain historical.
+Owner decision (2026-12-11): **US $1.99 base price, no free trial**. The owner also selected all available markets and delegated the recommended GitHub privacy/support pages. These choices are recorded; the private-audience submission and its specific revision still require approval in Partner Center. Earlier development-package observations remain historical.
 
 On 2026-12-10 the owner selected Microsoft payments, superseding the earlier external-checkout activation proposal. The intended release is a **one-time paid MSIX app purchased before download**. Microsoft handles the purchase through the Store; the plan no longer requires an Etincelles payment provider, checkout service, webhook system or custom activation keys.
 
