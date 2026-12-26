@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 from .registry import backend_choices
+from .session import MODES
 from .package_identity import package_family
 
 APP_ID = "com.etincelles.TokenMeter"
@@ -34,7 +35,8 @@ def validate_url(value):
     return value.rstrip("/")
 
 DEFAULTS = {"backend": "auto", "upstream": "http://127.0.0.1:8000", "model": "",
-            "proxy_port": 18630, "always_on_top": True, "auth_env": "", "appearance": "system", "automatic_setup": None}
+            "proxy_port": 18630, "always_on_top": True, "auth_env": "", "appearance": "system",
+            "summary_mode": "peak", "automatic_setup": None}
 
 def load_config():
     result = dict(DEFAULTS)
@@ -49,6 +51,8 @@ def validate_config(value):
         raise ValueError("Unknown engine adapter.")
     if result["automatic_setup"] is not None and type(result["automatic_setup"]) is not bool:
         raise ValueError("Automatic setup must be enabled, disabled, or awaiting consent.")
+    if result["summary_mode"] not in MODES:
+        raise ValueError("Session summary must be peak or average.")
     if result["appearance"] not in ("system", "light", "dark"):
         raise ValueError("Appearance must be system, light or dark.")
     result["upstream"] = validate_url(result["upstream"])

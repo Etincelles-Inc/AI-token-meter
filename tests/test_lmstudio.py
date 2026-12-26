@@ -58,6 +58,21 @@ class LmStudioTimingTests(unittest.TestCase):
             self.assertEqual(value["model"], "request-alias")
             self.assertIsNone(value["read"]["rate"])
 
+    def test_no_generation_interval_in_v0_v1_and_streaming_results(self):
+        for count in (0, 1):
+            v1 = native(0)
+            v1["stats"]["total_output_tokens"] = count
+            v0 = {"model": "m", "stats": {"tokens_per_second": 0},
+                  "usage": {"completion_tokens": count}}
+            for payload in (v0, v1, {"type": "chat.end", "result": v1}):
+                value = response_timing(payload, "lmstudio", "", 2)
+                self.assertTrue(value["capabilities"]["write"])
+                self.assertIsNone(value["read"]["updated_at"])
+                self.assertIsNone(value["write"]["rate"])
+                self.assertIsNone(value["write"]["updated_at"])
+                self.assertFalse(value["write"]["new"])
+                self.assertEqual(value["write"]["kind"], "Awaiting timing")
+
     def test_missing_or_invalid_speed_does_not_create_a_measurement(self):
         for speed in (None, True, False, "51", {}, -1, 10**400, float("inf"), float("nan")):
             with self.subTest(speed=speed):

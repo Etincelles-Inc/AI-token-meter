@@ -252,6 +252,11 @@ class AutomaticSetup:
                 self.recover()
     def report(self):
         with self.lock:
+            from .package_identity import is_store_install
+            if is_store_install():
+                return "\n".join(["Native monitoring", "", self.events.report(), self.ollama_logs.report(),
+                    "vLLM and llama.cpp must already expose native metrics.",
+                    "This edition leaves AI applications and their settings unchanged."] + self.messages)
             lines=["Automatic setup", "", "Continue URL changes: "+str(len(self.entries)),"Metrics startup shortcuts: "+str(len(self.shortcut_entries)),self.events.report(),self.ollama_logs.report()]
             return "\n".join(lines+self.messages+["Native vLLM/llama.cpp metrics need no capture connection.",
                 "Metrics shortcut changes take effect at the next engine start; no running engine is restarted automatically.",

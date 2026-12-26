@@ -3,7 +3,7 @@ import concurrent.futures
 import copy
 import threading
 import time
-from .adapters import MetricsAdapter, fetch, probe_engine, series
+from .adapters import MetricsAdapter, fetch, models, probe_engine, series
 from .discovery import discover
 from .registry import get_engine
 from .state import empty
@@ -54,7 +54,36 @@ class AutoMonitor:
                     self.next_discovery = now + 8
             if self.future is None and now >= self.next_discovery:
                 self.future_signature = signature
-                self.future = self.pool.submit(discover, dict(config), probe_engine, self.stopping)
+                # Reading /metrics resets llama.cpp's throughput gauges. Only
+                # the active collector should consume them during rediscovery.
+                monitored = {url for (backend, url), record in self.connections.items()
+                             if backend == "llamacpp" and record["value"].get("online")
+                             and not record["config"].get("_metrics_disabled")}
+
+                from .package_identity import is_store_install
+                attach_early = config.get("automatic_setup") is True and is_store_install()
+
+                def probe(candidate, timeout):
+                    if candidate["upstream"] in monitored:
+                        result = {**candidate, "backend": "llamacpp"}
+                        try:
+                            result["_models"] = models(result)
+                        except (OSError, ValueError, KeyError, TypeError):
+                            result["_models"] = []
+                        return result
+                    result = probe_engine(candidate, timeout)
+                    # Log tails and event streams cannot replay requests made while
+                    # unrelated endpoints are still being checked. Attach on the next poll.
+                    if attach_early and result and result["backend"] in ("ollama", "lmstudio"):
+                        with self.lock:
+                            if (not self.stopping.is_set() and self.signature == signature
+                                    and self.config.get("automatic_setup") is True
+                                    and len(self.connections) < 24
+                                    and (result["backend"], result["upstream"]) not in self.connections):
+                                self._merge([result], partial=True)
+                    return result
+
+                self.future = self.pool.submit(discover, dict(config), probe, self.stopping)
             records = list(self.connections.values())
         for record in records:
             self._sample_record(record, now)
@@ -80,7 +109,7 @@ class AutoMonitor:
             value["connections"] = [self._public(r) for r in records]
             return value
 
-    def _merge(self, results):
+    def _merge(self, results, *, partial=False):
         found = set()
         for config in results[:24]:
             key = (config["backend"], config["upstream"])
@@ -91,6 +120,8 @@ class AutoMonitor:
             self.connections[key] = {"key": key, "config": config, "collector": MetricsAdapter(),
                 "value": empty(), "activity": float("-inf"), "observed": None, "counts": {}, "model": "",
                 "health_at": float("-inf"), "sampled": False, "misses": 0}
+        if partial:
+            return  # Only a finished discovery pass can count missed connections.
         for key in list(self.connections):
             record = self.connections[key]
             if key not in found and not record["value"].get("active"):
@@ -101,6 +132,7 @@ class AutoMonitor:
                 record["misses"] = 0
 
     def _sample_record(self, record, now):
+        from .package_identity import is_store_install
         config = dict(record["config"])
         spec = get_engine(config["backend"])
         try:
@@ -108,7 +140,9 @@ class AutoMonitor:
                 if now-record["health_at"]>=5:
                     fetch(config["upstream"]+"/props",config,timeout=.7)
                     record["health_at"]=now
-                value=empty("Native metrics are disabled. Supported startup shortcuts can be configured in Automatic setup; changes take effect at the next engine start.")
+                value=empty("Native metrics are disabled. Start llama.cpp with --metrics to provide timing."
+                            if is_store_install() else
+                            "Native metrics are disabled. Supported startup shortcuts can be configured in Automatic setup; changes take effect at the next engine start.")
                 value.update(engine=spec.name,online=True,model=next(iter(config.get("_models",[])),"Server model"))
                 record["value"]=value
                 return
@@ -139,14 +173,23 @@ class AutoMonitor:
                 value["model"] = value.get("model") or config.get("model") or (
                     config["_models"][0] if len(config.get("_models", [])) == 1 else "Automatic selection")
                 value["online"] = True
-                from .package_identity import is_store_install
-                if is_store_install() and all(value[k].get("rate") is None for k in ("read","write")):
-                    value["message"] = ("Waiting for supported native timing. Enable Automatic setup to attach available event/log feeds; no AI client changes are required.")
+                if (is_store_install() and value.get("observed_at") is None
+                        and all(value[k].get("rate") is None for k in ("read","write"))):
+                    if self.config.get("automatic_setup") is True:
+                        value["message"] = "Waiting for native timing. Check the feed in Connection details, then send a new request."
+                    else:
+                        value["message"] = "Waiting for supported native timing. Enable Automatic setup to attach available event/log feeds; no AI client changes are required."
             observed = tuple(value.get(k, {}).get("updated_at") for k in ("read", "write"))
             changed = record["sampled"] and observed != record["observed"] and any(
                 value.get(k, {}).get("new") and value.get(k, {}).get("kind") != "Run average"
                 for k in ("read", "write"))
-            if changed or value.get("active", 0) or value.get("queued", 0):
+            if value.get("active", 0) or value.get("queued", 0):
+                record["activity"] = now
+            elif spec.collection == "capture" and value.get("observed_at") is not None:
+                # A completed request can lack a decode interval. Order events by
+                # receipt time even when two feeds update between the same polls.
+                record["activity"] = max(record["activity"], value["observed_at"])
+            elif changed:
                 record["activity"] = now
             record["observed"] = observed
             record["sampled"] = True

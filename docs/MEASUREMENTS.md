@@ -21,14 +21,14 @@ Primary sources:
 
 ## Ollama
 
-Read = prompt_eval_count / (prompt_eval_duration / 1e9).
-Write = eval_count / (eval_duration / 1e9).
+The Windows Store feed copies the rates printed by the native Ollama runner. Its generation timer covers the intervals between successive output tokens. A one-token reply clears the current Write reading and leaves session history unchanged.
 
-These use Ollama's own count/duration convention, which differs from vLLM's first-to-last-token convention. Do not subtract one token again without changing the duration definition. Total duration, queue/load time and network round trips are not used.
+The portable capture path follows [Ollama's API rate calculations](https://github.com/ollama/ollama/blob/v0.40.22/api/types.go#L1122-L1145).
+
+- Read = (prompt_eval_count - prompt_eval_cached_count) / (prompt_eval_duration / 1e9). Older responses without a cache count use the reported prompt count. No new prompt tokens or an invalid cache count leaves Read awaiting timing.
+- Write = eval_count / (eval_duration / 1e9) for two or more output tokens. With fewer tokens there is no measurable interval. The API counts the first token, so on the tested runner the API rate is 128/127 times the log rate for 128 outputs and twice the log rate for two outputs.
 
 Only the final native response supplies these fields; native streaming replies update the meter when done is true. Capture supports both NDJSON streams and ordinary JSON. OpenAI-compatible usage counts do not imply that native timing exists.
-
-Cached prompts and engine accounting can affect the native prompt count/duration relationship. The widget labels this as Ollama native timing rather than claiming vLLM-style uncached KV accounting.
 
 Primary sources:
 - [Ollama generate](https://docs.ollama.com/api/generate)
@@ -36,9 +36,13 @@ Primary sources:
 
 ## llama.cpp
 
-The metrics adapter uses prompt_tokens_total / prompt_seconds_total and tokens_predicted_total / tokens_predicted_seconds_total deltas under the llamacpp prefix. The first observation uses server-run totals; idle polls hold the last timing.
+Read shows **Batch prefill**. The meter uses the server's "llamacpp:prompt_tokens_seconds" rate when prompt tokens advance. Otherwise it can divide the change in "prompt_tokens_total" by the change in "prompt_seconds_total". The batch timer starts at decode submission. Request-level prompt timing can include additional work, so the rates can differ, especially on short prompts.
 
-The capture adapter prefers timings.prompt_per_second and timings.predicted_per_second. If absent it derives rates from prompt_n/prompt_ms and predicted_n/predicted_ms. These are the engine's own timing convention.
+Write shows **Native decode** when the server reports "llamacpp:predicted_tokens_seconds" and the generation counter advances. In [llama.cpp b11249](https://github.com/ggml-org/llama.cpp/blob/b11249/tools/server/server-context.cpp#L3653-L3735) the engine counts the intervals after the first generated token of each completion. A single-token response has no generation interval. Several completions between polls produce one time-weighted reading. A zero or missing rate on a known gauge server leaves Write awaiting timing and adds no history point. Another monitor can consume the current rates by reading /metrics.
+
+The first poll or a counter reset establishes a baseline. Read can show a run average. Write waits for fresh timing on servers with the generation gauge. Servers exposing only counters retain the **Decode counters** calculation based on changes in "tokens_predicted_total" and "tokens_predicted_seconds_total". These counters can include first tokens. The same fallback applies to multiple series with no single native rate. Idle polls preserve the last timestamp. Run averages are excluded from session statistics.
+
+The capture adapter prefers the request's prompt_per_second and predicted_per_second. It can use predicted_per_token_ms when the speed is missing. Older responses exposing only counts and durations use prompt_n and prompt_ms or predicted_n and predicted_ms. Zero or one generated token yields no Write measurement.
 
 [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
 
@@ -59,8 +63,16 @@ The GUI refreshes four times per second; metrics are normally polled once per se
 
 Ollama capture shows the latest completed request for the selected model. vLLM and llama.cpp metrics can combine work since the last poll. Neither is advertised as aggregate server throughput or a comparable GPU benchmark without controlling the workload and engine conventions.
 
+## Session graphs and summaries
+
+A reading enters the graph once, when that phase has a new measurement timestamp and a valid speed. A held value, idle placeholder, unavailable phase or initial cumulative run average adds no point. If several requests finish between polls, the graph can contain fewer points than requests.
+
+Each dial keeps its latest 60 qualifying readings in memory and scales from zero to its own visible maximum. Horizontal position shows measurement order. The newest point is on the right. **Peak** is the largest observed rate and **Average** is the arithmetic mean of the observed rates, including earlier readings that have scrolled off the graph. Each observed rate has equal weight in the session average. A single engine reading can itself reflect multiple requests weighted by engine time.
+
+History is grouped by engine, endpoint and reported model, with room for up to 24 recently observed sources. A native Ollama log that omits model identity can combine activity from different models at the same endpoint. Reset the session before a new comparison. Reset clears all sources and excludes measurements that predate it. Only the choice of Peak or Average persists between launches.
+
 ## LM Studio native API
 
-The LM Studio adapter copies final `stats.tokens_per_second` as Write. Native v1 JSON and streaming `chat.end.result`, plus non-streaming v0 completions/chat responses, share this field. Tested v0 streams omitted generation speed and remain unavailable. No first-token subtraction is applied to an already computed engine rate. Missing, negative or non-finite rates remain unavailable.
+The LM Studio adapter copies final `stats.tokens_per_second` as Write. Native v1 JSON and streaming `chat.end.result`, plus non-streaming v0 completions/chat responses, share this field. Tested v0 streams omitted generation speed and remain unavailable. The native event feed uses the same rule. When the engine reports zero or one output token, Write waits for a timed reply and the graph, peak and average skip that sample. Longer replies retain their reported speed. Missing, negative or non-finite rates remain unavailable.
 
 Read stays unavailable: documented TTFT and prompt-progress notifications do not provide isolated native prefill time. The adapter does not infer phase timing from packet arrivals or divide input tokens by TTFT. It reports final-response timing rather than continuous live decode. See [LM Studio setup and limitations](LM_STUDIO.md).

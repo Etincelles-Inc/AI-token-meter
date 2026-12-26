@@ -25,7 +25,10 @@ def timing_line(raw):
     except UnicodeDecodeError:return None
     if not match:return None
     duration=float(match['ms']);count=int(match['count']);rate=float(match['rate'])
-    if not all(math.isfinite(x) for x in (duration,rate)) or duration<=0 or count<=0 or rate>1e12:return None
+    if not all(math.isfinite(x) for x in (duration,rate)) or count<=0 or rate>1e12:return None
+    # Clear the previous Write without counting the runner's one-token placeholder.
+    if match['phase']=='eval' and count==1:return ('write',None)
+    if duration<=0:return None
     # Copy the native printed rate. Decode accounting can exclude the first token.
     return ('read' if match['phase']=='prompt eval' else 'write',rate)
 
@@ -142,6 +145,8 @@ class OllamaLogFeed:
             for phase,rate in self.tail.read():
                 event=observation(rate if phase=='read' else None,rate if phase=='write' else None,
                     'ollama','Model not identified by native log','Ollama native runner log / latest phase',now)
+                if rate is None:
+                    event[phase].update(kind='Awaiting timing',updated_at=None)
                 if self.value:
                     other='write' if phase=='read' else 'read';event[other]=dict(self.value[other]);event[other]['new']=False
                 event.update(upstream=binding[0],observed_at=now,

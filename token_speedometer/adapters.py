@@ -31,14 +31,24 @@ def ollama_timing(payload, engine, model, now):
     model = payload.get("model") or model or ""
     if not payload.get("done") or not ("eval_duration" in payload or "prompt_eval_duration" in payload):
         return None
-    read = ratio(payload.get("prompt_eval_count"), (finite(payload.get("prompt_eval_duration")) or 0) / 1e9)
-    write = ratio(payload.get("eval_count"), (finite(payload.get("eval_duration")) or 0) / 1e9)
+    prompt = finite(payload.get("prompt_eval_count"))
+    cached = payload.get("prompt_eval_cached_count", 0)
+    # Older responses omit the cache count. Only newly evaluated tokens took time.
+    uncached = prompt - cached if prompt is not None and type(cached) is int and 0 <= cached < prompt else None
+    read = ratio(uncached, (finite(payload.get("prompt_eval_duration")) or 0) / 1e9)
+    count = finite(payload.get("eval_count"))
+    # Keep the API convention for timed replies. One token has no decode interval.
+    write = ratio(count, (finite(payload.get("eval_duration")) or 0) / 1e9) if count and count > 1 else None
     def has_fields(*keys):
         return all(finite(payload.get(key)) is not None for key in keys)
     capabilities = reported("Ollama native response", has_fields("prompt_eval_count", "prompt_eval_duration"),
                             has_fields("eval_count", "eval_duration"))
-    return observation(read, write, "ollama", model, "Ollama native / last request", now,
-                       capabilities=capabilities)
+    value = observation(read, write, "ollama", model, "Ollama API / last request", now,
+                        capabilities=capabilities)
+    for key in ("read", "write"):
+        if value[key]["rate"] is None:
+            value[key].update(kind="Awaiting timing", updated_at=None)
+    return value
 
 def llamacpp_timing(payload, engine, model, now):
     model = payload.get("model") or model or ""
@@ -49,8 +59,13 @@ def llamacpp_timing(payload, engine, model, now):
     if read is None:
         read = ratio(timings.get("prompt_n"), (finite(timings.get("prompt_ms")) or 0) / 1000)
     write = finite(timings.get("predicted_per_second"))
-    if write is None:
-        write = ratio(timings.get("predicted_n"), (finite(timings.get("predicted_ms")) or 0) / 1000)
+    if timings.get("predicted_n") in (0, 1):
+        write = None
+    elif write is None:
+        # Per-token time preserves the engine's own first-token convention.
+        write = ratio(1000, timings.get("predicted_per_token_ms"))
+        if write is None:
+            write = ratio(timings.get("predicted_n"), (finite(timings.get("predicted_ms")) or 0) / 1000)
     if read is not None or write is not None:
         return observation(read, write, "llamacpp", model, "llama.cpp native timing", now,
                            capabilities=reported("llama.cpp native response", read is not None, write is not None))
@@ -86,10 +101,19 @@ def lmstudio_timing(payload, engine, model, now):
         write = finite(speed) if isinstance(speed, (int, float)) and not isinstance(speed, bool) else None
     except OverflowError:
         write = None
+    usage = payload.get("usage")
+    count = stats.get("total_output_tokens")
+    if count is None and isinstance(usage, dict):
+        count = usage.get("completion_tokens")
+    # A one-token completion reports zero even though there is no decode interval.
+    capabilities = reported("LM Studio native response", False, write is not None)
+    if type(count) is int and count in (0, 1):
+        write = None
     value = observation(None, write, "lmstudio", model or actual_model,
-                        "LM Studio native / last request", now,
-                        capabilities=reported("LM Studio native response", False, write is not None))
-    value["read"]["kind"] = "Native prefill timing unavailable"
+                        "LM Studio native / last request", now, capabilities=capabilities)
+    value["read"].update(kind="Native prefill timing unavailable", updated_at=None)
+    if write is None:
+        value["write"].update(kind="Awaiting timing", updated_at=None)
     value["message"] = "Write updates at request completion. LM Studio does not expose isolated native prefill timing."
     return value
 
@@ -268,32 +292,72 @@ class LlamaCppMetricsAdapter:
     def __init__(self):
         self.last_llama = None
         self.last_llama_sample = None
+        self.has_decode_gauge = False
     def sample(self, text, config, now):
         model = config.get("model") or None
         values = {}
+        # Throughput gauges are already time-weighted. Never sum rates across series.
+        gauges = {"llamacpp:prompt_tokens_seconds": [], "llamacpp:predicted_tokens_seconds": []}
         for name, labels, value in series(text):
             if model and labels.get("model_name") not in (None, model):
                 continue
-            values[name] = values.get(name, 0) + value
+            if name in gauges:
+                gauges[name].append(value)
+            else:
+                values[name] = values.get(name, 0) + value
         keys = ["llamacpp:prompt_tokens_total", "llamacpp:prompt_seconds_total",
                 "llamacpp:tokens_predicted_total", "llamacpp:tokens_predicted_seconds_total"]
         if not all(k in values for k in keys):
+            from .package_identity import is_store_install
+            if is_store_install():
+                raise ValueError("llama.cpp timing unavailable. Check that the server exposes native timing with --metrics.")
             raise ValueError("llama.cpp timing metrics unavailable; enable --metrics or use the capture proxy.")
         current = tuple(values[k] for k in keys)
         reset = self.last_llama is None or any(a < b for a, b in zip(current, self.last_llama))
         prior = (0, 0, 0, 0) if reset else self.last_llama
         dt = [a - b for a, b in zip(current, prior)]
         previous = self.last_llama_sample
-        read = ratio(dt[0], dt[1]) if dt[1] else (previous["read"]["rate"] if previous else None)
-        write = ratio(dt[2], dt[3]) if dt[3] else (previous["write"]["rate"] if previous else None)
-        output = observation(read, write, "llama.cpp", model or "Server model",
-                             "Run average" if reset else "llama.cpp engine timing", now,
+        # A missing/invalid gauge on a known gauge server is a gap, not a
+        # reason to switch first-token conventions for just one reading.
+        if reset:
+            self.has_decode_gauge = False
+        if gauges["llamacpp:predicted_tokens_seconds"]:
+            self.has_decode_gauge = True
+        output = observation(None, None, "llama.cpp", model or "Server model",
+                             "Run average", now,
                              active=round(values.get("llamacpp:requests_processing", 0)),
                              queued=round(values.get("llamacpp:requests_deferred", 0)), cache=None,
                              capabilities=reported("llama.cpp native metrics", True, True))
-        for key, seconds in [("read", dt[1]), ("write", dt[3])]:
-            if not reset and not seconds and previous:
+        for key, tokens, seconds, rates in (
+                ("read", dt[0], dt[1], gauges["llamacpp:prompt_tokens_seconds"]),
+                ("write", dt[2], dt[3], gauges["llamacpp:predicted_tokens_seconds"])):
+            if reset:
+                # A reset starts a new baseline. A gauge covers only the last scrape.
+                if key == "read" or (not self.has_decode_gauge and tokens > 1):
+                    output[key]["rate"] = ratio(tokens, seconds) if tokens else None
+                if output[key]["rate"] is None:
+                    output[key].update(kind="Awaiting timing", updated_at=None)
+                continue
+            if tokens <= 0:
                 output[key] = {**previous[key], "new": False}
+                continue
+            rate = ratio(tokens, seconds)
+            kind = "Batch prefill" if key == "read" else "Decode counters"
+            if key == "read":
+                if len(rates) == 1 and rates[0]:
+                    rate = rates[0]
+            elif tokens == 1 or (self.has_decode_gauge and not rates):
+                # A single output token has no decode interval.
+                rate = None
+            elif len(rates) == 1:
+                # llama.cpp discounts one first token per completion. A zero gauge
+                # can also mean another scraper already consumed this interval.
+                rate = rates[0] or None
+                kind = "Native decode"
+            if rate is None:
+                output[key].update(kind="Awaiting timing", updated_at=None)
+            else:
+                output[key].update(rate=rate, kind=kind, new=True)
         self.last_llama, self.last_llama_sample = current, output
         return output
 
@@ -317,7 +381,9 @@ def probe_connection(config):
         value = spec.create_collector().sample(fetch(resolved["upstream"] + spec.metrics_path, resolved),
                                                resolved, time.monotonic())
     else:
-        value = empty("Route a request through the capture URL to verify native response timing.")
+        from .package_identity import is_store_install
+        value = empty("Check Automatic setup and Connection details, then send a new request to the engine."
+                      if is_store_install() else "Route a request through the capture URL to verify native response timing.")
         if spec.has_health_check:
             spec.check_health(resolved)
             value["online"] = True

@@ -114,6 +114,22 @@ class NativeEventTests(unittest.TestCase):
         self.assertNotIn('PRIVATE-OUTPUT',json.dumps(value))
         for bad in (float('nan'),-1,'30',True):
             event['data']['stats']['tokensPerSecond']=bad;self.assertIsNone(event_timing(event,'local',1))
+    def test_single_token_event_clears_previous_speed_without_recording_zero(self):
+        stats={"tokensPerSecond":42.5,"predictedTokensCount":12}
+        event={"data":{"type":"llm.prediction.output","modelIdentifier":"local","stats":stats}}
+        store=EventStore()
+        store.observe(event_timing(event,"local",1))
+        self.assertEqual(store.sample()["write"]["rate"],42.5)
+        stats.update(tokensPerSecond=0,predictedTokensCount=1)
+        store.observe(event_timing(event,"local",2))
+        value=store.sample()
+        self.assertEqual(value["observed_at"],2)
+        self.assertIsNone(value["write"]["rate"])
+        self.assertFalse(value["write"]["new"])
+        self.assertEqual(value["write"]["kind"],"Awaiting timing")
+        stats.update(predictedTokensCount=2)
+        self.assertEqual(event_timing(event,"local",3)["write"]["rate"],0)
+
     def test_subscriber_receives_timing_without_proxy_or_client_changes(self):
         store=EventStore();calls=[]
         script='import json,time;print(json.dumps({"data":{"type":"llm.prediction.output","modelIdentifier":"native","stats":{"tokensPerSecond":71.0},"output":"discard"}}),flush=True);time.sleep(20)'

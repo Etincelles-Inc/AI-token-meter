@@ -3,6 +3,7 @@ import math
 import time
 from . import __version__
 from .idle_display import IdleDisplay
+from .session import MODES, graph_points
 from .config import save_config
 from .bubble import BubbleWindow
 from .appearance import desktop_reader, resolved_mode
@@ -30,6 +31,15 @@ def age(item):
         return item.get("kind", "Unavailable")
     elapsed = max(0, time.monotonic() - stamp)
     return item["kind"] + (f" / {elapsed:.0f}s ago" if elapsed >= 2 else " / just measured")
+
+def history_labels(record, index=-1):
+    rates, count = record["rates"], record["count"]
+    if not rates:
+        return "Awaiting readings", ""
+    if index >= 0:
+        return f"Reading {count - len(rates) + index + 1}", number(rates[index]) + " tok/s"
+    left = f"Last {len(rates)} of {count}" if count > len(rates) else f"{count} reading" + ("s" if count != 1 else "")
+    return left, "Latest " + number(rates[-1])
 
 def run(controller, proxy):
     try:
@@ -96,7 +106,7 @@ def run(controller, proxy):
                    activeforeground=INK, borderwidth=0, selectcolor=TEXT)
     menu_button["menu"] = menu
     def pill_button(parent, text, command):
-        font = tkfont.Font(family="Segoe UI", size=10)
+        font = tkfont.Font(family="Segoe UI", size=-min(21, round(root.winfo_fpixels("1i") * 10 / 72)))
         width = font.measure(text) + 28
         button = tk.Canvas(parent, width=width, height=34, bg=BG, highlightthickness=0,
                            cursor="hand2", takefocus=True)
@@ -118,12 +128,28 @@ def run(controller, proxy):
     engine = tk.StringVar(value="Connecting to engine...")
     model = tk.StringVar()
     tk.Label(frame, textvariable=engine, bg=BG, fg=MUTED, anchor="w", font=("Segoe UI", 9)).pack(fill="x", pady=(15, 0))
-    tk.Label(frame, textvariable=model, bg=BG, fg=TEXT, anchor="w", wraplength=475, font=("Segoe UI", 10)).pack(fill="x")
-    canvas = tk.Canvas(frame, width=490, height=218, bg=BG, highlightthickness=0)
+    # Tk scales point fonts with DPI, but canvas coordinates use physical pixels.
+    # Leave room for the header, wrapped status, controls and taskbar on small screens.
+    dpi_scale = root.winfo_fpixels("1i") / 96
+    scale = max(1.0, min(dpi_scale, (root.winfo_screenwidth() - 56) / 490,
+                         (root.winfo_screenheight() - 112 - 230 * dpi_scale) / 341))
+    tk.Label(frame, textvariable=model, bg=BG, fg=TEXT, anchor="w", wraplength=round(475 * scale),
+             font=("Segoe UI", 10)).pack(fill="x")
+    def dial_font(family, points, *style):
+        return (family, -round(points * 96 / 72 * scale), *style)
+    canvas = tk.Canvas(frame, width=round(490 * scale), height=round(341 * scale),
+                       bg=BG, highlightthickness=0)
     canvas.pack(pady=(8, 0))
     status = tk.StringVar()
-    tk.Label(frame, textvariable=status, bg=BG, fg=MUTED, anchor="w", wraplength=490,
-             justify="left", font=("Segoe UI", 9)).pack(fill="x", pady=(2, 10))
+    # Keep the controls still when the first timing changes a short status to two lines.
+    # The row can still grow to show a longer diagnostic in full.
+    status_area = tk.Frame(frame, bg=BG)
+    status_area.pack(fill="x", pady=(2, 10))
+    status_font = tkfont.Font(family="Segoe UI", size=9)
+    status_area.rowconfigure(0, minsize=2 * status_font.metrics("linespace") + 4)
+    status_area.columnconfigure(0, weight=1)
+    tk.Label(status_area, textvariable=status, bg=BG, fg=MUTED, anchor="nw", wraplength=round(490 * scale),
+             justify="left", font=status_font).grid(row=0, column=0, sticky="nsew")
     controls = tk.Frame(frame, bg=BG)
     controls.pack(fill="x")
     def copied():
@@ -156,12 +182,13 @@ def run(controller, proxy):
         config = controller.get_config()
         variables = {}
         for index, (key, title) in enumerate([("backend", "Engine"), ("upstream", "Engine base URL"),
-                                              ("model", "Model (blank = automatic)"), ("proxy_port", "Local capture port"),
+                                              ("model", "Model (blank = automatic)"), ("proxy_port", "Local capture port" if proxy else "Local capture port (portable edition only)"),
                                               ("auth_env", "API key environment variable (optional)")]):
             tk.Label(dialog, text=title, bg=BG, fg=TEXT).grid(row=index * 2, column=0, sticky="w", padx=16, pady=(10, 2))
             variables[key] = tk.StringVar(value=str(config[key]))
             if key == "backend":
-                entry = ttk.Combobox(dialog, textvariable=variables[key], values=backend_choices(), state="readonly", width=54, style="Meter.TCombobox")
+                choices = tuple(k for k in backend_choices() if proxy is not None or k != "native")
+                entry = ttk.Combobox(dialog, textvariable=variables[key], values=choices, state="readonly", width=54, style="Meter.TCombobox")
             else:
                 entry = tk.Entry(dialog, textvariable=variables[key], width=57, bg=PANEL, fg=TEXT,
                                  insertbackground=TEXT, selectbackground=BORDER, selectforeground=TEXT)
@@ -169,7 +196,7 @@ def run(controller, proxy):
             entry.grid(row=index * 2 + 1, column=0, padx=16, sticky="ew")
         note = "vLLM / llama.cpp: poll engine metrics.\nOllama / LM Studio / native: send application requests through the capture URL.\nCapture port changes take effect after reopening this widget."
         if proxy is None:
-            note = "Native monitoring connects without changing AI client addresses.\nOllama uses supported existing desktop logs; LM Studio uses native events.\nServers without accessible native timing remain unavailable."
+            note = "Native monitoring connects without changing AI client addresses.\nLeave Model blank for Ollama logs. LM Studio uses native events.\nServers without accessible native timing remain unavailable."
         tk.Label(dialog, text=note, bg=BG, fg=MUTED, justify="left").grid(row=10, column=0, padx=16, pady=12, sticky="w")
         def apply():
             try:
@@ -208,6 +235,21 @@ def run(controller, proxy):
     for label, choice in [("Follow desktop", "system"), ("Light", "light"), ("Dark (neon)", "dark")]:
         appearance_menu.add_radiobutton(label=label, variable=appearance_choice, value=choice, command=change_appearance)
     menu.add_cascade(label="Appearance", menu=appearance_menu)
+    summary_choice = tk.StringVar(value=controller.get_config().get("summary_mode", "peak"))
+    summary_menu = tk.Menu(menu, tearoff=False, bg=BG, fg=TEXT,
+                           activebackground=PANEL, activeforeground=INK, selectcolor=TEXT)
+    def change_summary():
+        choice = summary_choice.get()
+        try:
+            save_config({**controller.get_config(), "summary_mode": choice})
+            controller.update_view_settings(summary_mode=choice)
+        finally:
+            summary_choice.set(controller.get_config().get("summary_mode", "peak"))
+    for mode in MODES:
+        summary_menu.add_radiobutton(label=mode.title(), variable=summary_choice, value=mode,
+                                     command=lambda: guarded(change_summary))
+    menu.add_cascade(label="Session summary", menu=summary_menu)
+    menu.add_command(label="Reset session", command=controller.reset_history)
     startup = tk.BooleanVar(value=shortcut_paths()[-1].exists())
     menu.add_checkbutton(label="Start at login", variable=startup, command=lambda: guarded(lambda: set_startup(startup.get())))
     menu.add_command(label="Install for this user", command=lambda: guarded(lambda: messagebox.showinfo(NAME, "Installed in " + install(), parent=root)))
@@ -272,6 +314,9 @@ def run(controller, proxy):
     menu.add_command(label="About readings", command=lambda: messagebox.showinfo(NAME,
         NAME + " " + __version__ + "\n\nRead = native prompt processing speed.\nWrite = native generation speed.\n"
         "Polling time is never the speed denominator.\nHeld readings show their age. Multiple requests are time weighted.\n"
+        "Session peak is the fastest measurement. Average is the mean of all session readings per dial.\n"
+        "Graphs show the last 60 readings, newest on the right. Each graph scales independently from zero.\n"
+        "Hover over a graph for exact speeds. Idle placeholders and prior run averages are excluded.\n"
         "Ollama / LM Studio update native timing at completion.\n"
         "This tool does not log prompts, responses or API keys.", parent=root))
     menu.add_command(label="Quit", command=close_view)
@@ -282,7 +327,7 @@ def run(controller, proxy):
         limits[key] = limit(rate, limits[key])
         maximum = limits[key]
         cx, cy, radius = x + 115, 112, 84
-        canvas.create_text(cx, 10, text=label.upper(), fill=READ_INK if key == "read" else WRITE_INK, font=("Segoe UI", 10, "bold"))
+        canvas.create_text(cx, 10, text=label.upper(), fill=READ_INK if key == "read" else WRITE_INK, font=dial_font("Segoe UI", 10, "bold"))
         canvas.create_arc(cx-radius, cy-radius, cx+radius, cy+radius, start=0, extent=180,
                           style="arc", outline=TRACK, width=12)
         if rate is not None:
@@ -294,25 +339,71 @@ def run(controller, proxy):
             canvas.create_arc(cx-radius, cy-radius, cx+radius, cy+radius, start=180 - 180 * fraction,
                               extent=180 * fraction, style="arc", outline=color, width=12)
             angle = math.pi * (1 - fraction)
+            # Stop inside the midpoint label, including the dark theme's glow.
+            tip = (cx + math.cos(angle) * 53, cy - math.sin(angle) * 53)
             if theme_mode == "dark":
-                canvas.create_line(cx, cy, cx + math.cos(angle)*66, cy-math.sin(angle)*66, fill=glow, width=7)
-            canvas.create_line(cx, cy, cx + math.cos(angle) * 66, cy - math.sin(angle) * 66, fill=color, width=3)
+                canvas.create_line(cx, cy, *tip, fill=glow, width=7)
+            canvas.create_line(cx, cy, *tip, fill=color, width=3)
         canvas.create_oval(cx-5, cy-5, cx+5, cy+5, fill=color if rate is not None else MUTED, outline="")
         for value, angle in [(0, math.pi), (maximum / 2, math.pi / 2), (maximum, 0)]:
-            tx, ty = cx + math.cos(angle) * 103, cy - math.sin(angle) * 58
+            tx, ty = cx + math.cos(angle) * 103, cy - math.sin(angle) * 66
             canvas.create_text(tx, ty + (12 if angle != math.pi / 2 else 0), text=f"{value/1000:g}k" if value >= 1000 else f"{value:g}",
-                               fill=MUTED, font=("Segoe UI", 8))
-        canvas.create_text(cx, 157, text=number(rate), fill=READ_INK if key == "read" else WRITE_INK, font=("Consolas", 25, "bold"))
-        canvas.create_text(cx, 184, text="tok/s", fill=MUTED, font=("Segoe UI", 10))
-        canvas.create_text(cx, 207, text=age(item), fill=MUTED, font=("Segoe UI", 8), width=235)
+                               fill=MUTED, font=dial_font("Segoe UI", 8))
+        canvas.create_text(cx, 154, text=number(rate), fill=READ_INK if key == "read" else WRITE_INK, font=dial_font("Consolas", 25, "bold"))
+        canvas.create_text(cx, 185, text="tok/s", fill=MUTED, font=dial_font("Segoe UI", 10))
+        canvas.create_text(cx, 198, text=age(item), fill=MUTED, font=dial_font("Segoe UI", 8),
+                           anchor="n", justify="center", width=round(235 * scale))
+    charts = {}
+    def draw_history(x, key, record, mode):
+        tint = READ_INK if key == "read" else WRITE_INK
+        line = READ if key == "read" else WRITE
+        canvas.create_polygon(rounded_points(x, 233, 230, 105, 14), smooth=True,
+                              splinesteps=16, fill=PANEL, outline=PANEL)
+        left, right = x + 13, x + 217
+        canvas.create_text(left, 250, text="Session " + mode, fill=TEXT,
+                           anchor="w", font=dial_font("Segoe UI", 9, "bold"))
+        canvas.create_text(right, 250, text=number(record["summary"]), fill=tint,
+                           anchor="e", font=dial_font("Consolas", 12, "bold"))
+        for y in (266, 286, 306):
+            canvas.create_line(left, y, right, y, fill=BORDER, dash=(3, 3) if y < 306 else ())
+        points = graph_points(record["rates"], left, 266, right - left, 40)
+        if len(points) > 1:
+            canvas.create_polygon([(left, 306), *points, (right, 306)], fill=line, stipple="gray25")
+            canvas.create_line(points, fill=tint, width=2, joinstyle="round")
+        if points:
+            px, py = points[-1]
+            canvas.create_oval(px-3, py-3, px+3, py+3, fill=tint, outline=PANEL)
+        labels = history_labels(record)
+        footer = [canvas.create_text(px, 322, text=label, fill=MUTED, anchor=anchor,
+                                     font=dial_font("Segoe UI", 8)) for px, anchor, label in
+                  [(left, "w", labels[0]), (right, "e", labels[1])]]
+        charts[key] = (record, [(px * scale, py * scale) for px, py in points], footer)
+    def inspect_graph(event=None):
+        canvas.delete("cursor")
+        for record, points, footer in charts.values():
+            index = -1
+            if (points and event and 261 * scale <= event.y <= 311 * scale
+                    and points[0][0] - 6 * scale <= event.x <= points[-1][0] + 6 * scale):
+                index = min(range(len(points)), key=lambda i: abs(points[i][0] - event.x))
+                px, py = points[index]
+                canvas.create_line(px, 264 * scale, px, 308 * scale, fill=MUTED, tags="cursor")
+                canvas.create_oval(px-3, py-3, px+3, py+3, fill=TEXT, outline=PANEL, tags="cursor")
+            for item, label in zip(footer, history_labels(record, index)):
+                canvas.itemconfigure(item, text=label)
+    canvas.bind("<Motion>", inspect_graph)
+    canvas.bind("<Leave>", lambda _: inspect_graph())
     last_dials = None
     def paint_dials(value):
         nonlocal last_dials
         dials = tuple((value[key].get("rate"), age(value[key])) for key in ("read", "write"))
+        dials = (dials, value["summary_mode"], value["history"])
         if dials != last_dials:
             canvas.delete("all")
             draw_dial(0, "Read / prefill", value["read"], READ, "read")
             draw_dial(250, "Write / decode", value["write"], WRITE, "write")
+            for x, key in ((0, "read"), (250, "write")):
+                draw_history(x, key, value["history"][key], value["summary_mode"])
+            canvas.scale("all", 0, 0, scale, scale)
             last_dials = dials
     def apply_appearance():
         nonlocal theme_mode, colors, BG, TEXT, INK, PANEL, MUTED, TRACK, BORDER
@@ -346,7 +437,7 @@ def run(controller, proxy):
             button.itemconfigure(text_item, fill=INK)
         style_inputs()
         last_dials = None
-        paint_dials(idle_display.apply(time.monotonic(), controller.snapshot()))
+        paint_dials(idle_display.apply(time.monotonic(), controller.snapshot(include_history=True)))
     def poll_appearance():
         apply_appearance()
         root.after(2000, poll_appearance)
@@ -358,7 +449,7 @@ def run(controller, proxy):
         if controller.setup.removing:
             root.destroy()
             return
-        value = idle_display.apply(time.monotonic(), controller.snapshot())
+        value = idle_display.apply(time.monotonic(), controller.snapshot(include_history=True))
         paint_dials(value)
         set_text(engine, (value["engine"] or "Engine") + ("  /  Connected" if value["online"] else "  /  Waiting"))
         set_text(model, value["model"] or "Choose a model or use automatic selection")

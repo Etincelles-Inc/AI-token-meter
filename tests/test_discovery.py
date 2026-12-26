@@ -152,6 +152,57 @@ class AutomaticTests(unittest.TestCase):
         self.assertEqual(value["model"],"second")
         self.assertEqual(value["write"]["rate"],50)
 
+    def test_opted_in_store_feed_attaches_before_slow_discovery_finishes(self):
+        engine = Engine("ollama")
+        ready, finish = threading.Event(), threading.Event()
+        def slow_discovery(config, probe, stop):
+            result = probe({**config, "upstream": engine.url, "_discovery": True}, .6)
+            ready.set()
+            finish.wait(5)
+            return self.found + [result]
+        try:
+            self.config["automatic_setup"] = True
+            self.monitor.next_discovery = 0
+            with patch("token_speedometer.automatic.discover", side_effect=slow_discovery), \
+                 patch("token_speedometer.package_identity.is_store_install", return_value=True):
+                self.monitor.sample(self.config, now=1)
+                self.assertTrue(ready.wait(3))
+                result = self.monitor.sample(self.config, now=2)
+                self.assertFalse(self.monitor.future.done())
+                native = [v for v in result["connections"] if v["engine"] == "Ollama"]
+                self.assertEqual(len(native), 1)
+                self.assertTrue(native[0]["online"])
+                self.assertNotIn("Enable Automatic setup", native[0]["message"])
+                self.assertTrue(all(r["misses"] == 0 for r in self.monitor.connections.values()))
+                finish.set()
+                self.monitor.future.result(timeout=3)
+                self.monitor.sample(self.config, now=3)
+                self.assertEqual(len(self.monitor.connections), 3)
+        finally:
+            finish.set()
+            engine.close()
+
+    def test_rediscovery_does_not_consume_the_monitored_llama_rate(self):
+        self.monitor.sample(self.config, now=1)
+        self.first.headers.clear()
+        self.first.model = "reloaded"
+        self.monitor.next_discovery = 0
+        with patch("token_speedometer.discovery.candidate_urls", return_value=[self.first.url]):
+            self.monitor.sample(self.config, now=2)
+            found = self.monitor.future.result(timeout=3)
+        self.assertEqual(found[0]["_models"], ["reloaded"])
+        self.assertEqual(sum(path == "/metrics" for path, _ in self.first.headers), 1)
+
+    def test_rediscovery_keeps_metrics_only_server_without_model_catalogue(self):
+        self.monitor.sample(self.config, now=1)
+        self.monitor.next_discovery = 0
+        with patch("token_speedometer.discovery.candidate_urls", return_value=[self.first.url]), \
+             patch("token_speedometer.automatic.models", side_effect=OSError):
+            self.monitor.sample(self.config, now=2)
+            found = self.monitor.future.result(timeout=3)
+        self.assertEqual(found[0]["backend"], "llamacpp")
+        self.assertEqual(found[0]["_models"], [])
+
     def test_offline_engine_does_not_pin_auto_to_a_dead_connection(self):
         self.monitor.sample(self.config,now=1)
         self.first.tokens=100;self.monitor.sample(self.config,now=2)
@@ -191,6 +242,53 @@ class AutomaticTests(unittest.TestCase):
             self.monitor.future.result(timeout=2)
         self.assertEqual(discover_call.call_count,2)
         self.assertEqual(self.config["backend"],"auto")
+
+    def test_auto_uses_completion_time_even_without_a_new_write_rate(self):
+        self.monitor.connections.clear()
+        self.monitor._merge([{"backend": backend, "upstream": base}
+                             for backend, base in (("ollama", self.first.url), ("lmstudio", self.second.url))])
+        for record in self.monitor.connections.values():
+            record["health_at"] = 1
+        self.monitor.sample(self.config, now=1)
+
+        def complete(backend, base, stamp, count):
+            payload = ({"model": "m", "stats": {"tokens_per_second": 0 if count == 1 else 50,
+                                                 "total_output_tokens": count}}
+                       if backend == "lmstudio" else
+                       {"done": True, "eval_count": count, "eval_duration": 1000})
+            value = response_timing(payload, backend, "m", stamp)
+            value["upstream"] = base
+            self.store.observe(value)
+
+        complete("lmstudio", self.second.url, 1.1, 10)
+        self.assertEqual(self.monitor.sample(self.config, now=2)["backend"], "lmstudio")
+        complete("ollama", self.first.url, 2.1, 1)
+        result = self.monitor.sample(self.config, now=3)
+        self.assertEqual(result["backend"], "ollama")
+        self.assertIsNone(result["write"]["rate"])
+        complete("ollama", self.first.url, 3.1, 4)
+        complete("lmstudio", self.second.url, 3.2, 1)
+        result = self.monitor.sample(self.config, now=4)
+        self.assertEqual(result["backend"], "lmstudio")
+        self.assertIsNone(result["write"]["rate"])
+        self.monitor.sample(self.config, now=5)
+        self.assertEqual(self.monitor.connections[("lmstudio", self.second.url)]["activity"], 3.2)
+
+    def test_native_single_token_event_does_not_suggest_disconnected_setup(self):
+        base = self.first.url
+        self.monitor._merge([{"backend": "lmstudio", "upstream": base, "_models": ["m"]}])
+        record = self.monitor.connections[("lmstudio", base)]
+        record["health_at"] = 1
+        with patch("token_speedometer.package_identity.is_store_install", return_value=True):
+            self.monitor._sample_record(record, 1)
+            self.assertIn("Enable Automatic setup", record["value"]["message"])
+            value = response_timing({"model": "m", "stats": {"total_output_tokens": 1,
+                                     "tokens_per_second": 0}}, "lmstudio", "", 2)
+            value["upstream"] = base
+            self.store.observe(value)
+            self.monitor._sample_record(record, 2)
+        self.assertEqual(record["value"]["message"], value["message"])
+        self.assertIsNone(record["value"]["write"]["rate"])
 
     def test_capture_measurements_are_isolated_by_endpoint_even_with_same_model(self):
         for source,seconds in ((self.first.url,1),(self.second.url,2)):

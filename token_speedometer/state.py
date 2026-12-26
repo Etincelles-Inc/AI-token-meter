@@ -44,7 +44,12 @@ class EventStore:
             candidates = [(k, v) for k, v in self.events.items()
                           if (not model or k[1] == model) and (not upstream or k[2] == upstream)]
             selected = max(candidates, key=lambda pair: pair[1].get("observed_at", 0)) if candidates else None
-            value = copy.deepcopy(selected[1]) if selected else empty("Route requests through the local capture proxy to receive native timings.")
+            if selected:
+                value = copy.deepcopy(selected[1])
+            else:
+                from .package_identity import is_store_install
+                value = empty("Waiting for native timing. Check Automatic setup and Connection details, then send a new request."
+                              if is_store_install() else "Route requests through the local capture proxy to receive native timings.")
             value["active"] = sum(n for (_, m, source), n in self.active.items()
                                   if (not model or m == model) and (not upstream or source == upstream))
             value["queued"] = 0

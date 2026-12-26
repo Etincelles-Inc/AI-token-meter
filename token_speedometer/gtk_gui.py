@@ -8,11 +8,12 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib, Gdk, GdkPixbuf
 import cairo
 from .idle_display import IdleDisplay
+from .session import MODES, graph_points
 from .config import save_config, validate_config
 from .appearance import desktop_reader, resolved_mode
 from .theme import palette
 from .theme import WHITE, PANEL, MUTED, INK, GREEN, GOLD, TRACK, BORDER, READ_INK, WRITE_INK, RADIUS, asset
-from .gui import number, limit, age
+from .gui import number, limit, age, history_labels
 from .install import NAME, install, uninstall, set_startup, shortcut_paths
 
 def run(controller, proxy):
@@ -139,7 +140,7 @@ def run(controller, proxy):
     info.set_ellipsize(3)
     box.pack_start(info, False, False, 0)
     area = Gtk.DrawingArea()
-    area.set_size_request(490, 220)
+    area.set_size_request(490, 341)
     box.pack_start(area, False, False, 0)
     status = Gtk.Label(xalign=0)
     css_class(status,"muted")
@@ -148,7 +149,7 @@ def run(controller, proxy):
     box.pack_start(status, False, False, 0)
     limits = {"read": 5000, "write": 100}
     idle_display = IdleDisplay()
-    current = controller.snapshot()
+    current = controller.snapshot(include_history=True)
     def color(ctx, hex_color):
         ctx.set_source_rgb(*[int(hex_color[i:i+2], 16) / 255 for i in (1, 3, 5)])
     def text(ctx, x, y, value, size=12, tint=None, bold=False):
@@ -209,6 +210,35 @@ def run(controller, proxy):
             text(ctx, x, 169, number(rate), 30, number_color, True)
             text(ctx, x, 190, "tok/s", 12)
             text(ctx, x, 214, age(item), 9)
+            record = current["history"][key]
+            left, right = x - 102, x + 102
+            color(ctx, PANEL)
+            ctx.save()
+            ctx.translate(x-115, 233)
+            rounded(ctx, 230, 105)
+            ctx.fill()
+            ctx.restore()
+            text(ctx, x-55, 253, "Session " + current["summary_mode"], 11, INK, True)
+            text(ctx, x+57, 254, number(record["summary"]), 15, number_color, True)
+            color(ctx, BORDER)
+            ctx.set_line_width(1)
+            for y in (266, 286, 306):
+                ctx.move_to(left, y)
+                ctx.line_to(right, y)
+            ctx.stroke()
+            points = graph_points(record["rates"], left, 266, right-left, 40)
+            if points:
+                color(ctx, number_color)
+                ctx.set_line_width(2)
+                ctx.move_to(*points[0])
+                for point in points[1:]:
+                    ctx.line_to(*point)
+                ctx.stroke()
+                ctx.arc(*points[-1], 3, 0, 2*math.pi)
+                ctx.fill()
+            first, last = history_labels(record)
+            text(ctx, x-55, 326, first, 10)
+            text(ctx, x+55, 326, last, 10)
         return False
     area.connect("draw", draw)
     def message(content, error=False):
@@ -292,6 +322,22 @@ def run(controller, proxy):
         item.connect("toggled", choose_appearance, choice)
         appearance_menu.append(item)
     menu.append(appearance_item)
+    summary_item = Gtk.MenuItem(label="Session summary")
+    summary_menu = Gtk.Menu()
+    summary_item.set_submenu(summary_menu)
+    def change_summary(item, mode):
+        if item.get_active():
+            save_config({**controller.get_config(), "summary_mode": mode})
+            controller.update_view_settings(summary_mode=mode)
+    group = None
+    for mode in MODES:
+        item = Gtk.RadioMenuItem.new_with_label_from_widget(group, mode.title())
+        if group is None:
+            group = item
+        item.set_active(controller.get_config().get("summary_mode", "peak") == mode)
+        item.connect("toggled", lambda widget, value: guarded(lambda: change_summary(widget, value)), mode)
+        summary_menu.append(item)
+    menu.append(summary_item)
     startup = Gtk.CheckMenuItem(label="Start at login")
     startup.set_active(shortcut_paths()[-1].exists())
     startup.connect("toggled", lambda item: guarded(lambda: set_startup(item.get_active())))
@@ -300,6 +346,7 @@ def run(controller, proxy):
         item = Gtk.MenuItem(label=label)
         item.connect("activate", lambda *_: guarded(action))
         menu.append(item)
+    entry("Reset session", controller.reset_history)
     entry("Install for this user", lambda: message("Installed in " + install()))
     def remove():
         dialog = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION,
@@ -339,7 +386,7 @@ def run(controller, proxy):
     GLib.timeout_add(2000, apply_appearance)
     def refresh():
         nonlocal current
-        current = idle_display.apply(time.monotonic(), controller.snapshot())
+        current = idle_display.apply(time.monotonic(), controller.snapshot(include_history=True))
         info.set_text((current["engine"] or "Engine") + " / " + (current["model"] or "Automatic model"))
         status.set_text(current.get("message") or f"Active {current.get('active', 0)}   Queued {current.get('queued', 0)}")
         area.queue_draw()

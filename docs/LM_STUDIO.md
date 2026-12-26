@@ -1,8 +1,14 @@
 # LM Studio integration
 
-Development candidate: 0.4.0.dev2. This integration is not included in the published 0.3.0 executable.
+## Microsoft Store edition
 
-## Connect
+1. Start the local LM Studio server and load a model. Make sure the matching LM Studio CLI (lms) is available in the same user profile.
+2. Open Etincelles Token Meter with **Engine** set to **Auto**. Approve **Automatic setup** to allow the native prediction event subscription. **Connection details** shows the status.
+3. Send a prompt in your normal client. After the response, check **Write**. A single output token has no decode interval. **Read** stays unavailable because the native event lacks isolated prefill timing.
+
+The Store edition uses the [LM Studio event stream](https://lmstudio.ai/docs/cli/serve/log-stream) on the detected local port. Keep the existing client address. If the subscription ends, check that the server and its CLI use the same user profile and that the server permits local access.
+
+## Portable edition and source checkout
 
 1. Start LM Studio's local server (default base URL `http://127.0.0.1:1234`). The desktop app and its standalone llmster core use the same native API. Keep the server bound to loopback for a local connection.
 2. Open the candidate widget's **Engine / model** settings. Select `lmstudio`, set that base URL, and leave Model blank for the latest captured model or enter the exact request model identifier.

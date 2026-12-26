@@ -1,8 +1,8 @@
 # Etincelles Token Meter
 
-**Version 0.6.0 - Microsoft Store submission candidate.** The selected Store route is a one-time paid MSIX download using Microsoft Store payments, hosting, signing and updates. MSIX automatic setup uses read-only native feeds, creates no capture proxy and never rewrites AI settings. See [current MSIX readiness](docs/MSIX-NATIVE-READINESS.md). The owner approved US $1.99 with no trial. Store purchase/licence behavior remains unverified; this is not a Store-certified customer release. Earlier MSIX/EXE candidates and their evidence remain separate.
+**Version 0.6.1 · Microsoft Store update candidate.** See the [release review](docs/store/RELEASE-0.6.1.md) and [published Store listing](https://apps.microsoft.com/detail/9NPH99L94WFN). The listing may still deliver an earlier build until Microsoft certifies and publishes this update.
 
-A rounded, borderless desktop bubble in the official **Etincelles green, white and gold** palette, with **Read / prefill** and **Write / decode** speedometers and numeric tok/s readouts. Includes the supplied Etincelles logo, custom window controls, optional always-on-top, start at login, and a user-level uninstaller. Automatic mode discovers supported local servers and follows their activity; manual engine/model settings remain available.
+A rounded, borderless desktop bubble in the official **Etincelles green, white and gold** palette, with **Read / prefill** and **Write / decode** speedometers and numeric tok/s readouts. The widget includes custom window controls and optional always-on-top. The portable edition also offers start at login and a user-level uninstaller. Automatic mode discovers supported local servers and follows their activity; manual engine/model settings remain available.
 
 The repository was created as AI-token-meter. The application's name is **Etincelles Token Meter**.
 
@@ -31,7 +31,7 @@ See [branding details](docs/BRANDING.md).
 | Engine / interface | Connection | Timing and update behavior |
 | --- | --- | --- |
 | vLLM | Poll its existing /metrics endpoint | Uncached prefill time; live engine-timed decode when counters are available; completed-request fallback |
-| llama.cpp server | Poll /metrics with server metrics enabled | Native prompt/decode time deltas; server-run average on first connection |
+| llama.cpp server | Poll /metrics with server metrics enabled | Native batch prefill and generation rates when available. Older servers can use [counter deltas](docs/MEASUREMENTS.md#llamacpp). |
 | Ollama | Send /api/chat or /api/generate requests through this widget's local capture proxy | Native final-response timing; updates when each request finishes |
 | Ollama Windows desktop, supported native timing logs (MSIX) | Automatically follow the existing server.log after consent; verify listener PID | Native printed runner phase rates; no proxy or client changes. Model attribution is unavailable; rates can differ from Ollama API timing |
 | LM Studio native v1 / v0 API | Capture proxy | Final generation speed (Write) from v1 JSON/SSE or v0 JSON; native prefill (Read) and continuous live decode are unavailable |
@@ -74,7 +74,7 @@ See the [LM Studio setup guide](docs/LM_STUDIO.md), [measurement details](docs/M
 
 ## Windows
 
-**Microsoft Store MSIX:** version 0.6.0 passed the full local Windows App Certification Kit run with no required failures; one optional static-reference finding is disclosed in [release validation](docs/store/RELEASE-0.6.0.md). Current-PC dark/light, native activity, idle and keyboard checks passed. Microsoft certification and paid Store acquisition are still pending. The approved price is US $1.99, no trial. No public Store availability is claimed.
+The **Microsoft Store edition** runs on x64 Windows 10 (build 19041 or later) and Windows 11. Microsoft handles payment, signing, installation and updates. The 0.6.1 candidate passed the local Windows App Certification Kit with one optional finding. See the [release review](docs/store/RELEASE-0.6.1.md) for the checks and remaining Store-side validation.
 
 The MSIX edition connects to supported existing native feeds after consent and has no capture URL. Remove it through Windows Settings > Apps; no client URL restoration is needed. Missing native feeds remain unavailable. Start-at-login is not enabled in this edition.
 
@@ -119,7 +119,9 @@ Configuration is stored at %USERPROFILE%/.etincelles-token-meter on Windows and 
 - A held reading shows its age. After five seconds with no active or queued requests, available dials show 0.0 tok/s until each receives a new reading. A phase with no native measurement stays unavailable. Starting a request alone does not revive an old measurement.
 - **Run average** is explicitly labeled when existing cumulative metrics cannot identify the last individual request.
 - Multiple requests within a metrics interval yield a time-weighted rate; this is not aggregate tokens per wall-clock second.
-- The dial range grows automatically. Numeric speed appears below each dial. There is no history graph.
+- The dial range grows automatically. Each graph shows up to 60 recent measurements, with the newest on the right. Hover over a point in the Windows widget to inspect the reading. Each graph scales independently.
+- Choose **Options > Session summary > Peak** (default) or **Average**. Each summary uses all qualifying readings for that source since launch or reset. Idle zeros, held values and initial run averages are excluded. **Reset session** clears both graphs and summaries for all sources. Closing the widget clears the data and keeps your display preference.
+- Ollama desktop logs can omit the model name. When comparing models on the same endpoint, select **Reset session** between runs to keep their readings separate.
 - Ollama and the LM Studio native API normally supply timing only at completion, so it cannot provide a continuous native live rate during that request. The widget refreshes independently while waiting.
 
 ## Privacy and connection security

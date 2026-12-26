@@ -10,6 +10,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
+STORE_VERSION = "0.6.1.0"
 TEST_IDENTITY = {"Name": "Etincelles.TokenMeter.Test", "Publisher": "CN=Etincelles-Inc-Test", "PublisherDisplayName": "Etincelles-Inc"}
 NATIVE_TEST_IDENTITY = {**TEST_IDENTITY, "Name": "Etincelles.TokenMeter.NativeTest"}
 NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -56,7 +57,7 @@ def main():
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--test-identity",action="store_true")
     mode.add_argument("--identity",type=Path,help="JSON with exact public Partner Center identity fields")
-    parser.add_argument("--version",default="0.6.0.0")
+    parser.add_argument("--version",default=STORE_VERSION)
     parser.add_argument("--test-variant",choices=("legacy","native"),default="legacy")
     parser.add_argument("--executable",type=Path,default=ROOT/"dist/EtincellesTokenMeter.exe")
     parser.add_argument("--notices",type=Path,default=ROOT/"dist/THIRD-PARTY-NOTICES.txt")

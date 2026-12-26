@@ -1,4 +1,4 @@
-> Current 0.6.0 submission draft: [listing and links](store/LISTING-0.6.0.md), [privacy](store/PRIVACY.md), [support](store/SUPPORT.md). Earlier listing text below is historical.
+> Use the [0.6.1 update copy](store/LISTING-0.6.1.md), [privacy policy](store/PRIVACY.md) and [support guide](store/SUPPORT.md). The [0.6.0 submission](store/LISTING-0.6.0.md) and earlier listing text below are historical.
 
 > Current commerce decision (2026-12-10): one-time paid MSIX download through Microsoft Store payments. External activation is superseded. The historical listing below is not the final 0.6 listing; follow [current readiness](MSIX-NATIVE-READINESS.md) and [purchase/licensing plan](ACTIVATION.md).
 

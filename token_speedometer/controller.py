@@ -5,6 +5,7 @@ from .adapters import detect, fetch
 from .registry import get_engine
 from .capabilities import build_report
 from .state import EventStore, empty
+from .session import SessionHistory
 from .automatic import AutoMonitor
 from .auto_setup import AutomaticSetup
 
@@ -13,6 +14,7 @@ class Controller:
         self.lock = threading.Lock()
         self.config = dict(config)
         self.value = empty()
+        self.history = SessionHistory()
         self.store = EventStore()
         self.automatic = AutoMonitor(self.store)
         self.setup = AutomaticSetup(self.store)
@@ -31,12 +33,21 @@ class Controller:
             self.revision += 1
             self.value = empty()
     def update_view_settings(self, **settings):
-        if not set(settings).issubset({"appearance", "always_on_top", "x", "y"}):
+        if not set(settings).issubset({"appearance", "summary_mode", "always_on_top", "x", "y"}):
             raise ValueError("Only view settings can be updated without resetting timing.")
         with self.lock:
             self.config.update(settings)
-    def snapshot(self):
-        with self.lock: return copy.deepcopy(self.value)
+    def snapshot(self, *, include_history=False):
+        with self.lock:
+            result = copy.deepcopy(self.value)
+            if include_history:
+                mode = self.config.get("summary_mode", "peak")
+                result["summary_mode"] = mode
+                result["history"] = self.history.snapshot(mode)
+            return result
+    def reset_history(self):
+        with self.lock:
+            self.history.reset(time.monotonic())
     def capability_report(self):
         with self.lock:
             config = self.automatic.route() if self.config['backend'] == 'auto' else self.config
@@ -69,6 +80,7 @@ class Controller:
                     self.setup.tick(config, value.get("connections", []), time.monotonic())
                     with self.lock:
                         if revision == self.revision:
+                            self.history.observe(value, config)
                             self.value = value
                     self.stopped.wait(1)
                     continue
@@ -95,6 +107,7 @@ class Controller:
                 self.setup.tick(config, [{"engine": spec.name, "upstream": resolved["upstream"], "online": value.get("online")}], time.monotonic())
                 with self.lock:
                     if revision == self.revision:
+                        self.history.observe(value, resolved)
                         self.value = value
             except Exception as exc:
                 with self.lock:

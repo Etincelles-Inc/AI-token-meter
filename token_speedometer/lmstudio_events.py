@@ -33,10 +33,13 @@ def event_timing(event,upstream,now=None):
     if not isinstance(stats,dict) or not isinstance(model,str) or not 0<len(model)<=1024:return None
     speed=stats.get("tokensPerSecond")
     if speed is None:speed=stats.get("tokens_per_second")
-    value=lmstudio_timing({"model":model,"stats":{"tokens_per_second":speed}},"lmstudio","",time.monotonic() if now is None else now)
-    if value is None or value["write"]["rate"] is None:return None
+    count=stats.get("predictedTokensCount",stats.get("predicted_tokens_count"))
+    timing={"tokens_per_second":speed,"total_output_tokens":count}
+    value=lmstudio_timing({"model":model,"stats":timing},"lmstudio","",time.monotonic() if now is None else now)
+    if value is None or not value["capabilities"]["write"]:return None
     value.update(upstream=upstream,observed_at=time.monotonic() if now is None else now)
-    value["write"]["kind"]="LM Studio native events / last request"
+    if value["write"]["rate"] is not None:
+        value["write"]["kind"]="LM Studio native events / last request"
     value["message"]="Automatically connected to LM Studio prediction statistics. Native Read timing is unavailable."
     return value
 

@@ -56,6 +56,25 @@ class LogTests(unittest.TestCase):
         self.assertFalse(value['read']['new']);self.assertEqual(value['read']['updated_at'],11)
         self.assertIn('not identified',value['model']);self.assertNotIn('PRIVATE-PROMPT',json.dumps(list(store.events.values())))
         self.assertIn('native runner log',value['read']['kind'])
+    def test_one_output_token_clears_previous_write_and_preserves_read(self):
+        store=EventStore()
+        feed=OllamaLogFeed(store,self.root,resolver=lambda *_:("local",1))
+        feed.update([],1)
+        self.append(READ+WRITE)
+        feed.update([],2)
+        self.assertEqual(store.sample()["write"]["rate"],222.22)
+        self.append(READ+b"slot print_timing: id 0 | task 1 | eval time = 0.00 ms / 1 tokens (0.00 ms per token, 0.00 tokens per second)\n")
+        feed.update([],3)
+        value=store.sample()
+        self.assertEqual(value["read"]["rate"],87.99)
+        self.assertEqual(value["read"]["updated_at"],3)
+        self.assertIsNone(value["write"]["rate"])
+        self.assertIsNone(value["write"]["updated_at"])
+        self.assertFalse(value["write"]["new"])
+        self.append(WRITE)
+        feed.update([],4)
+        self.assertEqual(store.sample()["write"]["rate"],222.22)
+
     def test_feed_restarts_at_eof_after_epoch_or_listener_changes(self):
         store=EventStore();binding=['http://127.0.0.1:11434',1]
         feed=OllamaLogFeed(store,self.root,resolver=lambda *_:tuple(binding));feed.update([],1)
