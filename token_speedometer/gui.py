@@ -17,6 +17,10 @@ BG, TEXT = WHITE, INK
 READ, WRITE = GREEN, GOLD
 
 def number(value):
+    if value is not None and 0 < value < 10:
+        if value < .01:
+            return "<0.01"
+        return f"{value:.2f}" if value < 1 else f"{value:.2f}".removesuffix("0")
     return "--" if value is None else f"{value:,.1f}"
 
 def limit(value, current):
@@ -24,6 +28,16 @@ def limit(value, current):
         return current
     power = 10 ** math.floor(math.log10(value))
     return next((x * power for x in (1, 2, 5, 10) if x * power >= value), 10 * power)
+
+def write_limit(rate, recent):
+    """Keep a slow model readable even after a faster model ran."""
+    highest = max(rate or 0, max(recent, default=0))
+    return limit(highest, 5) if highest else 100
+
+def dial_extent(fraction):
+    # In Windows Tk a subpixel arc can round both ends to the same point
+    # and paint an entire circle. The needle still shows the actual fraction.
+    return fraction * 180 if fraction * 180 >= 1 else 0
 
 def age(item):
     stamp = item.get("updated_at")
@@ -85,7 +99,7 @@ def run(controller, proxy):
     title_box.pack(side="left")
     title = tk.Label(title_box, text=NAME, bg=BG, fg=TEXT, font=("Segoe UI", 13, "bold"))
     title.pack(anchor="w")
-    subtitle = tk.Label(title_box, text="READ / WRITE SPEEDS", bg=BG, fg=MUTED, font=("Segoe UI", 8))
+    subtitle = tk.Label(title_box, text=f"{__version__}  /  NATIVE PREVIEW" if controller.setup.native_only else "READ / WRITE SPEEDS", bg=BG, fg=MUTED, font=("Segoe UI", 8))
     subtitle.pack(anchor="w")
     for item in (header, logo, title_box, title, subtitle):
         shell.bind_drag(item)
@@ -196,7 +210,7 @@ def run(controller, proxy):
             entry.grid(row=index * 2 + 1, column=0, padx=16, sticky="ew")
         note = "vLLM / llama.cpp: poll engine metrics.\nOllama / LM Studio / native: send application requests through the capture URL.\nCapture port changes take effect after reopening this widget."
         if proxy is None:
-            note = "Native monitoring connects without changing AI client addresses.\nLeave Model blank for Ollama logs. LM Studio uses native events.\nServers without accessible native timing remain unavailable."
+            note = "Leave Model blank to follow Ollama and LM Studio switches.\nOllama history needs a single loaded model.\nLM Studio reports Write speed when a response finishes."
         tk.Label(dialog, text=note, bg=BG, fg=MUTED, justify="left").grid(row=10, column=0, padx=16, pady=12, sticky="w")
         def apply():
             try:
@@ -264,14 +278,47 @@ def run(controller, proxy):
             guarded(remove_integrations)
     menu.add_command(label="Uninstall", command=remove)
     from .package_identity import is_store_install
-    if is_store_install():
-        menu.entryconfigure("Install for this user", label="Installed by Microsoft Store", state="disabled")
-        menu.entryconfigure("Uninstall", label="Remove via Windows Settings > Apps", state="disabled")
+    if controller.setup.native_only or is_store_install():
+        menu.entryconfigure("Install for this user", label="Local preview" if controller.setup.native_only else "Installed by Microsoft Store", state="disabled")
+        menu.entryconfigure("Uninstall", label="Uninstall" if controller.setup.native_only else "Remove via Windows Settings > Apps", state="disabled")
         menu.entryconfigure("Start at login", state="disabled")
     from .managed_install import identity as managed_identity
     if managed_identity():
         menu.entryconfigure("Install for this user", label="Installed by Etincelles installer", state="disabled")
         menu.entryconfigure("Start at login", state="disabled")
+    from . import store_updates
+    updates = None
+    if store_updates.is_store_product():
+        def open_store(_event=None):
+            guarded(store_updates.open_listing)
+        # Match the subtitle's height even when Windows scales button padding.
+        update_link = tk.Label(title_box, text="Update available in Microsoft Store", bg=BG, fg=READ_INK,
+            borderwidth=1, highlightthickness=1, highlightbackground=BG, highlightcolor=READ_INK,
+            takefocus=True, cursor="hand2", font=("Segoe UI", 8, "underline"))
+        for event in ("<Button-1>", "<Return>", "<space>"):
+            update_link.bind(event, open_store)
+        def update_result(available, manual):
+            if available is True:
+                subtitle.pack_forget()
+                update_link.pack(anchor="w")
+            elif available is False:
+                update_link.pack_forget()
+                subtitle.pack(anchor="w")
+            if manual:
+                menu.entryconfigure(check_index, label="Check for updates", state="normal")
+                if available is True:
+                    if messagebox.askyesno(NAME, "An update is available. Open Microsoft Store?", parent=root):
+                        open_store()
+                elif available is False:
+                    messagebox.showinfo(NAME, "Microsoft Store has no updates for this app right now.", parent=root)
+                elif messagebox.askyesno(NAME, "Couldn’t check for updates. Open Microsoft Store?", parent=root):
+                    open_store()
+        updates = store_updates.UpdateTracker(shell._hwnd, update_result)
+        def check_updates():
+            menu.entryconfigure(check_index, label="Checking for updates…", state="disabled")
+            updates.check_now()
+        menu.add_command(label="Check for updates", command=check_updates)
+        check_index = menu.index("end")
     menu.add_separator()
     def use_automatic():
         config = {**controller.get_config(), 'backend': 'auto', 'model': ''}
@@ -284,9 +331,9 @@ def run(controller, proxy):
         if controller.get_config().get("automatic_setup") is True:
             messagebox.showinfo("Automatic setup", controller.setup.report(), parent=root)
             return
-        if is_store_install():
+        if controller.setup.native_only or is_store_install():
             description = ("Connect supported local AI statistics automatically?\n\n"
-                "This edition connects to existing native metrics, LM Studio events and supported Ollama desktop timing logs without changing other AI applications. "
+                "This edition reads native metrics, LM Studio events and supported Ollama desktop timings. It checks Ollama's local list of loaded models to label readings. "
                 "Events/log lines may contain model text; it is processed only in memory and discarded. Only numeric timing and model identifiers are retained. "
                 "You can disable it through Restore AI connections.")
         else:
@@ -313,11 +360,14 @@ def run(controller, proxy):
         "Connection capabilities", format_report(controller.capability_report()), parent=root))
     menu.add_command(label="About readings", command=lambda: messagebox.showinfo(NAME,
         NAME + " " + __version__ + "\n\nRead = native prompt processing speed.\nWrite = native generation speed.\n"
-        "Polling time is never the speed denominator.\nHeld readings show their age. Multiple requests are time weighted.\n"
-        "Session peak is the fastest measurement. Average is the mean of all session readings per dial.\n"
+        "Polling time is never the speed denominator. Held readings show their age.\n"
+        "Each engine, server and model has separate graphs, peaks and averages.\n"
+        "Switch back to resume a graph. Reset session clears every model.\n"
+        "Peak is the fastest reading. Average is the mean of the session readings per dial.\n"
         "Graphs show the last 60 readings, newest on the right. Each graph scales independently from zero.\n"
         "Hover over a graph for exact speeds. Idle placeholders and prior run averages are excluded.\n"
-        "Ollama / LM Studio update native timing at completion.\n"
+        "Supported Ollama runners show live Write over their latest reporting interval.\n"
+        "Only identified final timings count toward Ollama and LM Studio graphs and summaries.\n"
         "This tool does not log prompts, responses or API keys.", parent=root))
     menu.add_command(label="Quit", command=close_view)
     idle_display = IdleDisplay()
@@ -332,12 +382,14 @@ def run(controller, proxy):
                           style="arc", outline=TRACK, width=12)
         if rate is not None:
             fraction = min(1, rate / maximum)
-            if theme_mode == "dark":
-                glow = colors["read_glow"] if key == "read" else colors["write_glow"]
-                canvas.create_arc(cx-radius, cy-radius, cx+radius, cy+radius,
-                    start=180 - 180*fraction, extent=180*fraction, style="arc", outline=glow, width=20)
-            canvas.create_arc(cx-radius, cy-radius, cx+radius, cy+radius, start=180 - 180 * fraction,
-                              extent=180 * fraction, style="arc", outline=color, width=12)
+            extent = dial_extent(fraction)
+            glow = colors["read_glow"] if key == "read" else colors["write_glow"]
+            if extent:
+                if theme_mode == "dark":
+                    canvas.create_arc(cx-radius, cy-radius, cx+radius, cy+radius,
+                        start=180-extent, extent=extent, style="arc", outline=glow, width=20)
+                canvas.create_arc(cx-radius, cy-radius, cx+radius, cy+radius, start=180-extent,
+                                  extent=extent, style="arc", outline=color, width=12)
             angle = math.pi * (1 - fraction)
             # Stop inside the midpoint label, including the dark theme's glow.
             tip = (cx + math.cos(angle) * 53, cy - math.sin(angle) * 53)
@@ -349,7 +401,8 @@ def run(controller, proxy):
             tx, ty = cx + math.cos(angle) * 103, cy - math.sin(angle) * 66
             canvas.create_text(tx, ty + (12 if angle != math.pi / 2 else 0), text=f"{value/1000:g}k" if value >= 1000 else f"{value:g}",
                                fill=MUTED, font=dial_font("Segoe UI", 8))
-        canvas.create_text(cx, 154, text=number(rate), fill=READ_INK if key == "read" else WRITE_INK, font=dial_font("Consolas", 25, "bold"))
+        text = number(rate)
+        canvas.create_text(cx, 154, text=text, fill=READ_INK if key == "read" else WRITE_INK, font=dial_font("Consolas", 25, "bold"))
         canvas.create_text(cx, 185, text="tok/s", fill=MUTED, font=dial_font("Segoe UI", 10))
         canvas.create_text(cx, 198, text=age(item), fill=MUTED, font=dial_font("Segoe UI", 8),
                            anchor="n", justify="center", width=round(235 * scale))
@@ -396,9 +449,15 @@ def run(controller, proxy):
     def paint_dials(value):
         nonlocal last_dials
         dials = tuple((value[key].get("rate"), age(value[key])) for key in ("read", "write"))
-        dials = (dials, value["summary_mode"], value["history"])
+        source = (value.get("engine"), value.get("upstream"), value.get("model"))
+        live = bool(value["write"].get("live"))
+        dials = (dials, value["summary_mode"], value["history"], source, live)
         if dials != last_dials:
             canvas.delete("all")
+            ceiling = write_limit(value["write"].get("rate"), value["history"]["write"]["rates"])
+            if live and last_dials and last_dials[-2:] == (source, True):
+                ceiling = max(ceiling, limits["write"])
+            limits["write"] = ceiling
             draw_dial(0, "Read / prefill", value["read"], READ, "read")
             draw_dial(250, "Write / decode", value["write"], WRITE, "write")
             for x, key in ((0, "read"), (250, "write")):
@@ -432,6 +491,8 @@ def run(controller, proxy):
             colors["track"], colors["border"], colors["read_text"], colors["write_text"],
             colors["read"], colors["write"])
         READ, WRITE = GREEN, GOLD
+        if updates:
+            update_link.configure(fg=READ_INK, highlightbackground=BG, highlightcolor=READ_INK)
         for button, shape, text_item in pills:
             button.itemconfigure(shape, fill=PANEL, outline=GREEN if button.focus_get() is button else PANEL)
             button.itemconfigure(text_item, fill=INK)
@@ -449,6 +510,8 @@ def run(controller, proxy):
         if controller.setup.removing:
             root.destroy()
             return
+        if updates:
+            updates.tick()
         value = idle_display.apply(time.monotonic(), controller.snapshot(include_history=True))
         paint_dials(value)
         set_text(engine, (value["engine"] or "Engine") + ("  /  Connected" if value["online"] else "  /  Waiting"))
@@ -466,4 +529,8 @@ def run(controller, proxy):
     refresh()
     root.after(2000, poll_appearance)
     shell.show(controller.get_config())
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        if updates:
+            updates.close()

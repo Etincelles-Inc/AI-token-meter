@@ -3,6 +3,7 @@ import concurrent.futures
 import copy
 import threading
 import time
+import urllib.error
 from .adapters import MetricsAdapter, fetch, models, probe_engine, series
 from .discovery import discover
 from .registry import get_engine
@@ -61,7 +62,7 @@ class AutoMonitor:
                              and not record["config"].get("_metrics_disabled")}
 
                 from .package_identity import is_store_install
-                attach_early = config.get("automatic_setup") is True and is_store_install()
+                attach_early = config.get("automatic_setup") is True and (self.store.native_only or is_store_install())
 
                 def probe(candidate, timeout):
                     if candidate["upstream"] in monitored:
@@ -141,7 +142,7 @@ class AutoMonitor:
                     fetch(config["upstream"]+"/props",config,timeout=.7)
                     record["health_at"]=now
                 value=empty("Native metrics are disabled. Start llama.cpp with --metrics to provide timing."
-                            if is_store_install() else
+                            if self.store.native_only or is_store_install() else
                             "Native metrics are disabled. Supported startup shortcuts can be configured in Automatic setup; changes take effect at the next engine start.")
                 value.update(engine=spec.name,online=True,model=next(iter(config.get("_models",[])),"Server model"))
                 record["value"]=value
@@ -166,14 +167,37 @@ class AutoMonitor:
                 value = record["collector"].sample(text, config, now)
             else:
                 if now - record["health_at"] >= 5:
-                    spec.check_health(config, timeout=0.7)
-                    record["health_at"] = now
+                    try:
+                        spec.check_health(config, timeout=0.7)
+                    except OSError as error:
+                        # LM Studio can briefly return HTTP 500 ("Model does not exist")
+                        # while loading a model. Keep the existing feed through that
+                        # switch and retry next poll without advancing health_at.
+                        busy = isinstance(getattr(error, "reason", error), TimeoutError)
+                        if isinstance(error, urllib.error.HTTPError):
+                            error.close()
+                            busy = config["backend"] == "lmstudio" and error.code == 500
+                        if not (busy
+                                and self.config.get("automatic_setup") is True
+                                and record["value"].get("online")
+                                and now - record["health_at"] < 12
+                                and (config["backend"] == "lmstudio" or
+                                     (config["backend"] == "ollama" and (self.store.native_only or is_store_install())))):
+                            raise
+                    else:
+                        record["health_at"] = now
                 value = self.store.sample(config.get("model", ""), config["upstream"])
                 value["engine"] = value.get("engine") or spec.name
-                value["model"] = value.get("model") or config.get("model") or (
-                    config["_models"][0] if len(config.get("_models", [])) == 1 else "Automatic selection")
+                # An installed catalogue entry does not identify the model in use.
+                if not value.get("model"):
+                    if config["backend"] in ("ollama", "lmstudio"):
+                        value["model"] = config.get("model") or "Waiting for model activity"
+                        value["model_attribution"] = "unconfirmed"
+                    else:
+                        value["model"] = config.get("model") or (
+                            config["_models"][0] if len(config.get("_models", [])) == 1 else "Automatic selection")
                 value["online"] = True
-                if (is_store_install() and value.get("observed_at") is None
+                if ((self.store.native_only or is_store_install()) and not value.get("active") and value.get("observed_at") is None
                         and all(value[k].get("rate") is None for k in ("read","write"))):
                     if self.config.get("automatic_setup") is True:
                         value["message"] = "Waiting for native timing. Check the feed in Connection details, then send a new request."

@@ -23,6 +23,8 @@ Primary sources:
 
 The Windows Store feed copies the rates printed by the native Ollama runner. Its generation timer covers the intervals between successive output tokens. A one-token reply clears the current Write reading and leaves session history unchanged.
 
+Some [llama.cpp runners](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-context.cpp#L786-L803) report a recent generation rate (`tg_3s`) starting at 100 generated tokens and no more frequently than every three seconds. A slow token can stretch that interval. The native widget shows each reported interval as live Write until final timing arrives. Read waits for actual prompt timing. Short replies and other runner versions may provide final timings only. Only completed phase rates enter graphs, peaks and averages.
+
 The portable capture path follows [Ollama's API rate calculations](https://github.com/ollama/ollama/blob/v0.40.22/api/types.go#L1122-L1145).
 
 - Read = (prompt_eval_count - prompt_eval_cached_count) / (prompt_eval_duration / 1e9). Older responses without a cache count use the reported prompt count. No new prompt tokens or an invalid cache count leaves Read awaiting timing.
@@ -59,17 +61,19 @@ Read is uncached_prompt_tokens/prefill_seconds; Write is (output_tokens-1)/decod
 
 ## Display freshness and concurrency
 
-The GUI refreshes four times per second; metrics are normally polled once per second. Changing either cadence does not change a native speed. A held reading includes its age, or Run average where the last request time is unknown. After five seconds with no active or queued requests, the display shows 0.0 tok/s until a new measurement for that dial arrives. Active requests with delayed timing are not considered idle. This is a presentation rule; original native measurements remain available to diagnostics.
+The GUI refreshes four times per second. Metrics are normally polled once per second. Changing either cadence does not change a native speed. A held reading includes its age, or Run average where the last request time is unknown. Completed rates return to 0.0 tok/s after five seconds without activity. For an unfinished Ollama stream, a gap of five seconds changes the live label to Last interval. That dated interval expires after two minutes if no further timing arrives. Display timeouts leave original engine measurements and session history unchanged.
 
 Ollama capture shows the latest completed request for the selected model. vLLM and llama.cpp metrics can combine work since the last poll. Neither is advertised as aggregate server throughput or a comparable GPU benchmark without controlling the workload and engine conventions.
 
 ## Session graphs and summaries
 
-A reading enters the graph once, when that phase has a new measurement timestamp and a valid speed. A held value, idle placeholder, unavailable phase or initial cumulative run average adds no point. If several requests finish between polls, the graph can contain fewer points than requests.
+A reading enters the graph once, when that phase has a new measurement timestamp and a valid speed. A held value, idle placeholder, unavailable phase or initial cumulative run average adds no point. Ollama and LM Studio events with identified models are recorded as they arrive, even across multiple switches between display updates. Engines that report aggregate metrics can produce fewer points than requests.
 
 Each dial keeps its latest 60 qualifying readings in memory and scales from zero to its own visible maximum. Horizontal position shows measurement order. The newest point is on the right. **Peak** is the largest observed rate and **Average** is the arithmetic mean of the observed rates, including earlier readings that have scrolled off the graph. Each observed rate has equal weight in the session average. A single engine reading can itself reflect multiple requests weighted by engine time.
 
-History is grouped by engine, endpoint and reported model, with room for up to 24 recently observed sources. A native Ollama log that omits model identity can combine activity from different models at the same endpoint. Reset the session before a new comparison. Reset clears all sources and excludes measurements that predate it. Only the choice of Peak or Average persists between launches.
+History is grouped by engine, endpoint and model, with room for 24 recently observed combinations. Leave the model filter blank to follow activity. Switching back restores that model's graphs and both summaries. Reset clears every model and excludes earlier measurements. Closing the widget clears history and keeps the choice of Peak or Average.
+
+LM Studio events identify the model directly. Ollama desktop timing lines omit its name, so the Store edition checks the verified server's running models on task start and fresh timing events. A single resident model is an inference. During immediate unload, an empty list or timeout can use the same runner, slot and task's recent match for up to 120 seconds after start or 12 seconds after a live reading. Runner changes, slot reuse and conflicting identities invalidate that match. When a model cannot be identified, the meter shows rates without changing any model's history. Later identification never relabels those readings.
 
 ## LM Studio native API
 

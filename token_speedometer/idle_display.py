@@ -11,7 +11,7 @@ class IdleDisplay:
 
     def apply(self, now, sample):
         value = copy.deepcopy(sample)
-        identity = (sample.get("engine"), sample.get("model"))
+        identity = (sample.get("engine"), sample.get("upstream"), sample.get("model"))
         if identity != self.identity or not sample.get("online"):
             self.identity = identity
             self.idle_since = None
@@ -37,7 +37,15 @@ class IdleDisplay:
         if self.idle_since is not None and now - self.idle_since >= self.seconds:
             self.zeroed.update(key for key in ("read", "write") if sample[key].get("rate") is not None)
         for key in self.zeroed:
+            if sample[key].get("live"):
+                # A slow runner can take many seconds to emit even one more token.
+                # Keep the dated interval visible, without claiming continued activity.
+                value["message"] = "Waiting for another Ollama timing update."
+                stamp = sample[key].get("updated_at")
+                if stamp is not None and now - stamp < 120:
+                    value[key]["kind"] = "Last interval"
+                    continue
             value[key] = {"rate": 0.0, "kind": "Idle / awaiting new reading", "new": False,
                           "updated_at": None, "requests": 0, "idle_zeroed": True}
-        value["idle_zeroed"] = bool(self.zeroed)
+        value["idle_zeroed"] = any(value[key].get("idle_zeroed") for key in self.zeroed)
         return value

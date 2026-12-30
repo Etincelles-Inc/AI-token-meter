@@ -7,10 +7,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-STORE_VERSION = "0.6.1.0"
+STORE_VERSION = "0.6.2.0"
 TEST_IDENTITY = {"Name": "Etincelles.TokenMeter.Test", "Publisher": "CN=Etincelles-Inc-Test", "PublisherDisplayName": "Etincelles-Inc"}
 NATIVE_TEST_IDENTITY = {**TEST_IDENTITY, "Name": "Etincelles.TokenMeter.NativeTest"}
 NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -77,6 +78,12 @@ def main():
         parser.error("Output already exists; archive it before rebuilding: "+str(output))
     layout=output/"layout"
     assets=layout/"Assets"
+    if not args.test_identity and identity["Name"] == "EtincellesInc.EtincellesTokenMeter":
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["powershell.exe", "-NoProfile", "-File", str(ROOT/"tools/build_store_updates.ps1"),
+                            "-OutputDirectory", work], check=True)
+            layout.mkdir(parents=True)
+            shutil.copy2(Path(work)/"StoreUpdates.dll",layout/"StoreUpdates.dll")
     assets.mkdir(parents=True)
     shutil.copy2(executable,layout/executable.name)
     shutil.copy2(ROOT/"LICENSE",layout/"LICENSE.txt")

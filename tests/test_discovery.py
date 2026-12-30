@@ -281,6 +281,7 @@ class AutomaticTests(unittest.TestCase):
         record["health_at"] = 1
         with patch("token_speedometer.package_identity.is_store_install", return_value=True):
             self.monitor._sample_record(record, 1)
+            self.assertEqual(record["value"]["model"], "Waiting for model activity")
             self.assertIn("Enable Automatic setup", record["value"]["message"])
             value = response_timing({"model": "m", "stats": {"total_output_tokens": 1,
                                      "tokens_per_second": 0}}, "lmstudio", "", 2)
@@ -289,6 +290,83 @@ class AutomaticTests(unittest.TestCase):
             self.monitor._sample_record(record, 2)
         self.assertEqual(record["value"]["message"], value["message"])
         self.assertIsNone(record["value"]["write"]["rate"])
+
+    def test_busy_native_server_keeps_feed_during_one_timeout_and_retries_next_poll(self):
+        base = self.first.url
+        self.monitor.config = {"automatic_setup": True}
+        for backend in ("lmstudio", "ollama"):
+            with self.subTest(backend=backend), patch("token_speedometer.package_identity.is_store_install", return_value=True):
+                self.monitor._merge([{"backend": backend, "upstream": base}], partial=True)
+                record = self.monitor.connections[(backend, base)]
+                with patch("token_speedometer.registry.EngineSpec.check_health", side_effect=[
+                        None, urllib.error.URLError(TimeoutError()), None, TimeoutError(), TimeoutError()]) as check:
+                    self.monitor._sample_record(record, 10)
+                    self.monitor._sample_record(record, 15)
+                    self.assertTrue(self.monitor._public(record)["online"])
+                    self.assertEqual(record["health_at"], 10)
+                    self.monitor._sample_record(record, 16)
+                    self.assertEqual(record["health_at"], 16)
+                    self.monitor._sample_record(record, 21)
+                    self.assertTrue(self.monitor._public(record)["online"])
+                    self.monitor._sample_record(record, 28)
+                    self.assertFalse(self.monitor._public(record)["online"])
+                    self.assertEqual(check.call_count, 5)
+
+    def test_lmstudio_catalogue_500_during_switch_preserves_first_completion(self):
+        base = self.first.url
+        self.monitor.config = {"automatic_setup": True}
+        self.monitor._merge([{"backend": "lmstudio", "upstream": base}], partial=True)
+        record = self.monitor.connections[("lmstudio", base)]
+        fault = urllib.error.HTTPError(base + "/api/v1/models", 500, "Internal Server Error", {}, None)
+        with patch("token_speedometer.registry.EngineSpec.check_health", side_effect=[None, fault, None]):
+            self.monitor._sample_record(record, 10)
+            self.monitor._sample_record(record, 15)
+            # An offline report here kills the CLI subscriber and loses the next event.
+            self.assertTrue(self.monitor._public(record)["online"])
+            self.assertEqual(record["health_at"], 10)
+            self.assertTrue(fault.closed)
+            value = response_timing({"model": "32B", "stats": {"tokens_per_second": 10.56}},
+                                    "lmstudio", "", 15.5)
+            self.store.observe({**value, "upstream": base})
+            self.monitor._sample_record(record, 16)
+            self.assertEqual(record["health_at"], 16)
+            self.assertEqual(record["value"]["model"], "32B")
+            self.assertEqual(record["value"]["write"]["rate"], 10.56)
+
+    def test_catalogue_error_grace_is_bounded_and_only_for_established_lmstudio_feeds(self):
+        base = self.first.url
+        for backend, enabled, status, age in [
+                ("lmstudio", True, 500, None), ("lmstudio", True, 500, 12),
+                ("lmstudio", False, 500, 5), ("lmstudio", True, 401, 5),
+                ("lmstudio", True, 403, 5), ("ollama", True, 500, 5)]:
+            with self.subTest(backend=backend, enabled=enabled, status=status, age=age):
+                self.monitor.reset()
+                self.monitor.config = {"automatic_setup": enabled}
+                self.monitor._merge([{"backend": backend, "upstream": base}], partial=True)
+                record = self.monitor.connections[(backend, base)]
+                fault = urllib.error.HTTPError(base, status, "HTTP error", {}, None)
+                with patch("token_speedometer.registry.EngineSpec.check_health", side_effect=[None, fault] if age else [fault]):
+                    if age:
+                        self.monitor._sample_record(record, 10)
+                    self.monitor._sample_record(record, 10 + (age or 0))
+                self.assertFalse(self.monitor._public(record)["online"])
+
+    def test_timeout_cannot_start_a_feed_or_hide_a_disconnected_server(self):
+        base = self.first.url
+        self.monitor._merge([{"backend": "lmstudio", "upstream": base}], partial=True)
+        record = self.monitor.connections[("lmstudio", base)]
+        self.monitor.config = {"automatic_setup": True}
+        with patch("token_speedometer.registry.EngineSpec.check_health", side_effect=[
+                TimeoutError(), None, ConnectionRefusedError(), None, TimeoutError()]):
+            self.monitor._sample_record(record, 6)
+            self.assertFalse(self.monitor._public(record)["online"])
+            self.monitor._sample_record(record, 7)
+            self.monitor._sample_record(record, 12)
+            self.assertFalse(self.monitor._public(record)["online"])
+            self.monitor._sample_record(record, 13)
+            self.monitor.config["automatic_setup"] = False
+            self.monitor._sample_record(record, 18)
+            self.assertFalse(self.monitor._public(record)["online"])
 
     def test_capture_measurements_are_isolated_by_endpoint_even_with_same_model(self):
         for source,seconds in ((self.first.url,1),(self.second.url,2)):

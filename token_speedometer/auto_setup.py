@@ -76,6 +76,7 @@ class AutomaticSetup:
         info=identity()
         if home is None and info:home=integration_home(info)
         self.home=Path(home) if home else Path.home();self.folder=Path(folder) if folder else data_dir()
+        self.native_only=store.native_only
         self.path=self.folder/"automatic-setup.json";self.lock=threading.RLock();self.closed=False;self.next_scan=0
         self._guard=None;self.proxies={};self.removing=False
         self.shutdown=None
@@ -136,7 +137,7 @@ class AutomaticSetup:
     def restore_all(self):
         with self.lock:
             from .package_identity import is_store_install
-            if is_store_install():
+            if self.native_only or is_store_install():
                 self.events.close();self.ollama_logs.close()
                 return
             if not self._claim():return
@@ -145,7 +146,7 @@ class AutomaticSetup:
             if self.path.exists():self._save()
     def enable_metrics(self):
         from .package_identity import is_store_install
-        if is_store_install():return
+        if self.native_only or is_store_install():return
         for row in self.shortcuts.proposals():
             if any(e["path"]==row["path"] for e in self.shortcut_entries):continue
             entry={"path":row["path"],"target":row["target"],"before_hash":sha(row["args"]),"after_hash":sha(row["new"])}
@@ -157,8 +158,8 @@ class AutomaticSetup:
         with self.lock:
             if not self.entries:return
             from .package_identity import is_store_install
-            if is_store_install():
-                self.messages.append("External-change records require separate review; this MSIX edition leaves AI settings untouched.")
+            if self.native_only or is_store_install():
+                self.messages.append("External-change records need separate review. Native monitoring leaves AI settings untouched.")
                 return
             if not self._claim():return
             remaining=[]
@@ -206,8 +207,8 @@ class AutomaticSetup:
                 return
             enabled=config.get("automatic_setup") is True
             from .package_identity import is_store_install
-            packaged=is_store_install()
-            if enabled and packaged:self.ollama_logs.update(connections,now)
+            native_only=self.native_only or is_store_install()
+            if enabled and native_only:self.ollama_logs.update(connections,now)
             else:self.ollama_logs.close()
             self.events.update(connections if enabled else [])
             if not enabled:
@@ -215,8 +216,7 @@ class AutomaticSetup:
                 return
             if now<self.next_scan:return
             self.next_scan=now+8;self.messages=[]
-            from .package_identity import is_store_install
-            if packaged:
+            if native_only:
                 self.messages.append("Removal-safe setup uses native feeds. AI client addresses, startup shortcuts and engine settings stay unchanged.")
                 return
             if not self._claim():return
@@ -253,7 +253,7 @@ class AutomaticSetup:
     def report(self):
         with self.lock:
             from .package_identity import is_store_install
-            if is_store_install():
+            if self.native_only or is_store_install():
                 return "\n".join(["Native monitoring", "", self.events.report(), self.ollama_logs.report(),
                     "vLLM and llama.cpp must already expose native metrics.",
                     "This edition leaves AI applications and their settings unchanged."] + self.messages)

@@ -2,6 +2,7 @@ include README.md LICENSE THIRD_PARTY_NOTICES.txt launcher.py
 recursive-include docs *.md
 recursive-include THIRD_PARTY *
 recursive-include tests *.py
-recursive-include tools *.py *.ps1 *.txt
+recursive-include tools *.py *.ps1 *.txt *.cpp
+include tools/store-identity.json tools/windows-application.xml
 recursive-include token_speedometer/assets *.png *.ico
 recursive-include docs/images *.png

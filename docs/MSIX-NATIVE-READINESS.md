@@ -1,6 +1,14 @@
 # Etincelles Token Meter MSIX readiness
 
-The current candidate is **0.6.1.0 x64**, an update to [the existing Store product](https://apps.microsoft.com/detail/9NPH99L94WFN). Review [0.6.1 validation](store/RELEASE-0.6.1.md) and [Partner Center text](store/LISTING-0.6.1.md). The local update rehearsal used Windows development registration. Microsoft controls Store certification, signing and customer updates.
+Microsoft published **0.6.2.0 x64** in the [Microsoft Store](https://apps.microsoft.com/detail/9NPH99L94WFN) on December 30, 2026. See the [0.6.2 release review](store/RELEASE-0.6.2.md) for the local upgrade rehearsal and [Partner Center text](store/LISTING-0.6.2.md) for this update. Microsoft controls Store certification, signing and customer updates.
+
+## Microsoft Store update notices
+
+Build the current executable with **tools/build_windows.ps1**. Run **.build-venv/Scripts/python.exe tools/build_store.py --identity tools/store-identity.json** with Visual Studio 2022 C++ x64 Build Tools and a Windows SDK with C++/WinRT installed. The production package includes StoreUpdates.dll next to the executable. The portable build and test identities omit it.
+
+The widget checks its registered product family, then the native component checks for a Store signature and excludes development registrations. It uses the widget's current window handle and the asynchronous [Microsoft Store update query](https://learn.microsoft.com/en-us/uwp/api/windows.services.store.storecontext.getappandoptionalstorepackageupdatesasync). The query identifies the installed package with an update. Only an offer for this app triggers the link. No download, installation or mandatory update request is issued.
+
+For a live check, use a Store-delivered build with this feature and a later update offered to a test account. Before updating, confirm that **⋯ → Check for updates** and the automatic notice lead to product **9NPH99L94WFN**. After updating, reopen the app and verify the notice clears. Allow for Store caching and rollout eligibility. An unsigned MSIX, a development registration or a simulated offer cannot verify this step.
 
 ## Original 0.6.0 decisions and historical status
 
@@ -16,7 +24,7 @@ After one-time consent, Auto finds accessible native metrics/events and follows 
 | --- | --- | --- |
 | vLLM / llama.cpp metrics | Discover accessible endpoints and models | Metrics must already be exposed; no automatic engine restart/configuration |
 | LM Studio | Find installed CLI and subscribe on the discovered explicit port | Native Write only; actual CLI/runtime compatibility varies |
-| Ollama Windows desktop | Read existing supported native timing lines; bind to the actual Ollama PID/listener | Validated on installed 0.40.21 C++ runner logging. Model not identified. Logs/runners without native timing remain unavailable |
+| Ollama Windows desktop | Verify the local Ollama listener against the desktop PID, read existing native timing lines and check the loaded model list on activity | A sole loaded model is inferred. Ambiguous readings skip history. Logs or runners without native timing remain unavailable. |
 | Other engines / protected setups | Native timing where supported; explicit authorized credentials if required | No universal interception or automatic credential extraction |
 
 Ollama rates are copied from native runner timing, not divided by widget polling time. They can differ from API-response rates, including first-token accounting. Read and Write represent latest independent phases; the app does not invent per-model attribution or aggregate multiple requests into one claimed speed.

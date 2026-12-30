@@ -10,12 +10,12 @@ from .automatic import AutoMonitor
 from .auto_setup import AutomaticSetup
 
 class Controller:
-    def __init__(self, config):
+    def __init__(self, config, *, native_only=False):
         self.lock = threading.Lock()
         self.config = dict(config)
         self.value = empty()
         self.history = SessionHistory()
-        self.store = EventStore()
+        self.store = EventStore(self.history, native_only=native_only)
         self.automatic = AutoMonitor(self.store)
         self.setup = AutomaticSetup(self.store)
         self.setup.recover()
@@ -31,6 +31,7 @@ class Controller:
             self.store.clear()
             self.automatic.reset()
             self.revision += 1
+            self.history.deselect()
             self.value = empty()
     def update_view_settings(self, **settings):
         if not set(settings).issubset({"appearance", "summary_mode", "always_on_top", "x", "y"}):
@@ -112,6 +113,7 @@ class Controller:
             except Exception as exc:
                 with self.lock:
                     if revision == self.revision:
+                        self.history.deselect()
                         self.value = empty(str(exc))
                 if resolved is None:
                     seen = -1

@@ -1,6 +1,6 @@
 # Etincelles Token Meter
 
-**Version 0.6.1 · Microsoft Store update candidate.** See the [release review](docs/store/RELEASE-0.6.1.md) and [published Store listing](https://apps.microsoft.com/detail/9NPH99L94WFN). The listing may still deliver an earlier build until Microsoft certifies and publishes this update.
+**Version 0.6.2** is available in the [Microsoft Store](https://apps.microsoft.com/detail/9NPH99L94WFN). Each identified model and server keeps its own session graphs, peaks and averages. The Store edition also shows live Write speed during longer replies on supported Ollama setups and checks for updates. See the [release notes](docs/store/RELEASE-0.6.2.md) and [publisher page](https://axrt.space/Etincelles-inc).
 
 A rounded, borderless desktop bubble in the official **Etincelles green, white and gold** palette, with **Read / prefill** and **Write / decode** speedometers and numeric tok/s readouts. The widget includes custom window controls and optional always-on-top. The portable edition also offers start at login and a user-level uninstaller. Automatic mode discovers supported local servers and follows their activity; manual engine/model settings remain available.
 
@@ -33,7 +33,7 @@ See [branding details](docs/BRANDING.md).
 | vLLM | Poll its existing /metrics endpoint | Uncached prefill time; live engine-timed decode when counters are available; completed-request fallback |
 | llama.cpp server | Poll /metrics with server metrics enabled | Native batch prefill and generation rates when available. Older servers can use [counter deltas](docs/MEASUREMENTS.md#llamacpp). |
 | Ollama | Send /api/chat or /api/generate requests through this widget's local capture proxy | Native final-response timing; updates when each request finishes |
-| Ollama Windows desktop, supported native timing logs (MSIX) | Automatically follow the existing server.log after consent; verify listener PID | Native printed runner phase rates; no proxy or client changes. Model attribution is unavailable; rates can differ from Ollama API timing |
+| Ollama Windows desktop, supported native timing logs (MSIX) | After consent, verify the local listener and check loaded models on task or timing events | Live Write when the runner reports progress. Final Read and Write use native runner rates, which can differ from API timing. |
 | LM Studio native v1 / v0 API | Capture proxy | Final generation speed (Write) from v1 JSON/SSE or v0 JSON; native prefill (Read) and continuous live decode are unavailable |
 | LM Studio native prediction events | Opt-in automatic subscription using the installed lms CLI/local API | Native completed-request Write; Read remains unavailable; no client URL change |
 | Engines returning llama.cpp timings | Capture proxy | Engine-reported prompt and predicted rates |
@@ -48,7 +48,7 @@ Leave the engine set to **auto**. The widget checks common ports and reads the c
 
 Detected connections stay available simultaneously. The dials show an active/queued connection, otherwise the latest measured activity; **Options > Detected engines** lists all detected endpoints. They are not combined into an invented aggregate speed. Discovery is asynchronous, retries after each scan, and existing connections are sampled roughly once per second. Large numbers of slow listeners can delay a scan. Auto remains enabled after discovery, theme changes and restarts.
 
-Detection and timing access are separate. The MSIX edition automatically connects to available native vLLM/llama.cpp metrics, installed LM Studio event streams, and supported existing Ollama Windows desktop logs. It does not enable missing metrics, restart engines, edit shortcuts or reroute clients; unsupported/missing feeds remain unavailable. After one-time consent, Ollama log processing retains numeric rates only, with honest unknown-model attribution. Protected endpoints still need explicit authorized access. Portable editions retain their earlier capture/integration options. See [supported integration limits](docs/AUTOMATIC-SETUP.md).
+Detection and timing access are separate. The MSIX edition automatically connects to available native vLLM/llama.cpp metrics, installed LM Studio event streams, and supported existing Ollama Windows desktop logs. It does not enable missing metrics, restart engines, edit shortcuts or reroute clients. After one-time consent, the meter keeps numeric readings and relevant model identifiers in memory for display. Protected endpoints still need explicit authorized access. Portable editions retain their earlier capture/integration options. See [supported integration limits](docs/AUTOMATIC-SETUP.md).
 
 Manual overrides and the custom native timing hook remain available. Automatic custom-port enumeration is validated on Windows; Linux uses `ss` when present and common ports otherwise. macOS and Windows ARM packages have not been validated.
 
@@ -74,9 +74,11 @@ See the [LM Studio setup guide](docs/LM_STUDIO.md), [measurement details](docs/M
 
 ## Windows
 
-The **Microsoft Store edition** runs on x64 Windows 10 (build 19041 or later) and Windows 11. Microsoft handles payment, signing, installation and updates. The 0.6.1 candidate passed the local Windows App Certification Kit with one optional finding. See the [release review](docs/store/RELEASE-0.6.1.md) for the checks and remaining Store-side validation.
+The **Microsoft Store edition** runs on x64 Windows 10 (build 19041 or later) and Windows 11. Microsoft handles payment, signing, installation and updates. Microsoft certified and published version 0.6.2.0. The [release review](docs/store/RELEASE-0.6.2.md) describes the checks performed on each build.
 
 The MSIX edition connects to supported existing native feeds after consent and has no capture URL. Remove it through Windows Settings > Apps; no client URL restoration is needed. Missing native feeds remain unavailable. Start-at-login is not enabled in this edition.
+
+Starting with 0.6.2, the Microsoft Store edition checks for an update shortly after launch and every six hours while open. Select **Update available in Microsoft Store** under the title to open the [app listing](https://apps.microsoft.com/detail/9NPH99L94WFN), or use **⋯ → Check for updates**. Microsoft decides which updates are available to each device. The widget never starts an installation. Portable builds and local previews skip Store checks.
 
 **Portable executable/source instructions below:** these retain the capture proxy and optional client integration. They are different from the native-only Store edition.
 
@@ -121,8 +123,10 @@ Configuration is stored at %USERPROFILE%/.etincelles-token-meter on Windows and 
 - Multiple requests within a metrics interval yield a time-weighted rate; this is not aggregate tokens per wall-clock second.
 - The dial range grows automatically. Each graph shows up to 60 recent measurements, with the newest on the right. Hover over a point in the Windows widget to inspect the reading. Each graph scales independently.
 - Choose **Options > Session summary > Peak** (default) or **Average**. Each summary uses all qualifying readings for that source since launch or reset. Idle zeros, held values and initial run averages are excluded. **Reset session** clears both graphs and summaries for all sources. Closing the widget clears the data and keeps your display preference.
-- Ollama desktop logs can omit the model name. When comparing models on the same endpoint, select **Reset session** between runs to keep their readings separate.
-- Ollama and the LM Studio native API normally supply timing only at completion, so it cannot provide a continuous native live rate during that request. The widget refreshes independently while waiting.
+- Choose **Use automatic detection** or leave **Model** blank for your selected engine. Switch back to a previous model to resume its graphs and summaries when the next identified activity arrives. The widget keeps up to 24 recent combinations of engine, server and model.
+- On Windows, the native preview and MSIX edition can follow direct `ollama run` commands with **Automatic setup** enabled. Start the meter before sending a prompt. Supported runners report live Write during longer replies. Read, final Write and session statistics arrive at completion. Short replies may finish before the first progress report.
+- The meter infers the Ollama model from a single loaded model on the verified server. An immediate unload can still match a recently identified request. If the model remains unknown or several are loaded, rates can appear without affecting any model's history. For reliable comparisons, keep one model loaded through completion.
+- The portable capture proxy needs the client to use its capture address. Ollama API capture and LM Studio prediction statistics report speeds at completion. LM Studio supplies a model identifier and Write timing. Read stays unavailable without a measured prefill time.
 
 ## Privacy and connection security
 
